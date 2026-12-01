@@ -261,8 +261,8 @@
                     <button class="danger" @click="archiveTenant()">Archive</button>
                   </span>
                 </div>
-                <div class="border-b mb-4 text-sm flex gap-4">
-                  <template x-for="tab in ['overview','extensions','dids','cdr','webhook']">
+                <div class="border-b mb-4 text-sm flex gap-4 flex-wrap">
+                  <template x-for="tab in ['overview','extensions','dids','trunks','dialplan','limits','cdr','webhook']">
                     <button :class="detail.tab===tab ? 'border-b-2 border-slate-800 text-slate-800 font-medium pb-2' : 'text-slate-500 pb-2'"
                             @click="detail.tab=tab; tabChanged()" x-text="tab"></button>
                   </template>
@@ -373,6 +373,221 @@
                       </template>
                     </tbody>
                   </table>
+                </div>
+
+                <!-- TRUNKS -->
+                <div x-show="detail.tab==='trunks'">
+                  <div class="flex items-center gap-3 mb-3">
+                    <h3 class="text-md font-medium">Trunks (gateway SIP ra PSTN)</h3>
+                    <button x-show="canWrite()" @click="openTrunkForm(null)" class="primary">+ New trunk</button>
+                  </div>
+                  <table class="bg-white shadow rounded w-full text-sm">
+                    <thead class="bg-slate-100"><tr>
+                      <th class="p-2 text-left">Name</th><th class="p-2 text-left">Gateway</th>
+                      <th class="p-2 text-left">Host:Port</th><th class="p-2">Transport</th>
+                      <th class="p-2">Auth</th><th class="p-2">Enabled</th><th></th></tr></thead>
+                    <tbody>
+                      <template x-for="t in trunks" :key="t.id">
+                        <tr class="border-t">
+                          <td class="p-2" x-text="t.name"></td>
+                          <td class="p-2 font-mono text-xs" x-text="t.gateway_name"></td>
+                          <td class="p-2 font-mono text-xs" x-text="t.host + ':' + t.port"></td>
+                          <td class="p-2 text-center" x-text="t.transport"></td>
+                          <td class="p-2 text-center" x-text="t.auth_mode"></td>
+                          <td class="p-2 text-center" x-text="t.enabled?'✓':'✗'"></td>
+                          <td class="p-2 text-right space-x-1">
+                            <button x-show="canWrite()" class="ghostbtn" @click="openTrunkForm(t)">Sửa</button>
+                            <button x-show="canWrite()" class="ghostbtn text-red-600" @click="deleteTrunk(t)">Xoá</button>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <p class="text-xs text-slate-500 mt-2">Sau khi tạo/sửa, chạy
+                    <code class="bg-slate-100 px-1 rounded">fs_cli -x 'sofia profile external rescan'</code>
+                    hoặc restart custompbx-host để FS nạp gateway mới.</p>
+
+                  <div x-show="trunkForm" class="fixed inset-0 bg-black/30 grid place-items-center z-50" x-cloak>
+                    <div class="bg-white rounded-xl p-6 w-[520px] space-y-2 text-sm">
+                      <h3 class="text-lg font-semibold" x-text="trunkForm?.id ? 'Sửa trunk' : 'Tạo trunk'"></h3>
+                      <template x-if="trunkForm">
+                        <div class="space-y-2">
+                          <label>Tên <input class="w-full border rounded p-1.5" x-model="trunkForm.name" :disabled="trunkForm.id"></label>
+                          <div class="grid grid-cols-3 gap-2">
+                            <label class="col-span-2">Host<input class="w-full border rounded p-1.5" x-model="trunkForm.host" placeholder="203.0.113.5 hoặc trunk.carrier.vn"></label>
+                            <label>Port<input type="number" class="w-full border rounded p-1.5" x-model.number="trunkForm.port"></label>
+                          </div>
+                          <div class="grid grid-cols-2 gap-2">
+                            <label>Transport<select class="w-full border rounded p-1.5" x-model="trunkForm.transport"><option>udp</option><option>tcp</option><option>tls</option></select></label>
+                            <label>Auth mode<select class="w-full border rounded p-1.5" x-model="trunkForm.auth_mode"><option>register</option><option>ip</option></select></label>
+                          </div>
+                          <label>Auth user<input class="w-full border rounded p-1.5" x-model="trunkForm.auth_user"></label>
+                          <label>Auth pass<input type="password" class="w-full border rounded p-1.5" x-model="trunkForm.auth_pass" placeholder="để trống nếu không đổi"></label>
+                          <label>Caller-ID<input class="w-full border rounded p-1.5" x-model="trunkForm.caller_id"></label>
+                          <label class="flex items-center gap-2"><input type="checkbox" x-model="trunkForm.enabled">Enabled</label>
+                          <label>Ghi chú<input class="w-full border rounded p-1.5" x-model="trunkForm.notes"></label>
+                        </div>
+                      </template>
+                      <div class="flex justify-end gap-2 pt-2">
+                        <button @click="trunkForm=null" class="ghostbtn">Huỷ</button>
+                        <button @click="saveTrunk()" class="primary">Lưu</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- DIALPLAN templates -->
+                <div x-show="detail.tab==='dialplan'">
+                  <div class="flex items-center gap-3 mb-3">
+                    <h3 class="text-md font-medium">Dialplan mẫu</h3>
+                    <select x-model="newTplKind" class="border rounded p-1 text-sm">
+                      <option value="did_forward">DID forward</option>
+                      <option value="ring_group">Ring group</option>
+                      <option value="business_hours">Business hours</option>
+                      <option value="ivr">IVR</option>
+                    </select>
+                    <button x-show="canWrite()" @click="openTplForm(null, newTplKind)" class="primary">+ New</button>
+                  </div>
+                  <table class="bg-white shadow rounded w-full text-sm">
+                    <thead class="bg-slate-100"><tr>
+                      <th class="p-2 text-left">Kind</th><th class="p-2 text-left">Name</th>
+                      <th class="p-2">Enabled</th><th class="p-2 text-left">Dialplan row</th><th></th></tr></thead>
+                    <tbody>
+                      <template x-for="t in tpls" :key="t.id">
+                        <tr class="border-t">
+                          <td class="p-2 text-xs" x-text="t.kind"></td>
+                          <td class="p-2" x-text="t.name"></td>
+                          <td class="p-2 text-center" x-text="t.enabled?'✓':'✗'"></td>
+                          <td class="p-2 font-mono text-xs" x-text="t.dialplan_ext_id||'—'"></td>
+                          <td class="p-2 text-right space-x-1">
+                            <button class="ghostbtn" @click="previewTpl(t)">Preview</button>
+                            <button x-show="canWrite()" class="ghostbtn" @click="openTplForm(t, t.kind)">Sửa</button>
+                            <button x-show="canWrite()" class="ghostbtn text-red-600" @click="deleteTpl(t)">Xoá</button>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+
+                  <div x-show="tplForm" class="fixed inset-0 bg-black/30 grid place-items-center z-50" x-cloak>
+                    <div class="bg-white rounded-xl p-6 w-[560px] space-y-2 text-sm max-h-[85vh] overflow-y-auto">
+                      <h3 class="text-lg font-semibold" x-text="(tplForm?.id ? 'Sửa' : 'Tạo') + ' ' + (tplForm?.kind||'')"></h3>
+                      <template x-if="tplForm">
+                        <div class="space-y-2">
+                          <label>Tên<input class="w-full border rounded p-1.5" x-model="tplForm.name"></label>
+                          <label class="flex items-center gap-2"><input type="checkbox" x-model="tplForm.enabled">Enabled</label>
+
+                          <template x-if="tplForm.kind==='did_forward'">
+                            <div class="space-y-2">
+                              <label>DID<select class="w-full border rounded p-1.5" x-model="tplForm.config.did">
+                                <template x-for="d in dids" :key="d.id">
+                                  <option :value="d.number" x-text="d.number"></option>
+                                </template>
+                              </select></label>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Target kind<select class="w-full border rounded p-1.5" x-model="tplForm.config.target.kind">
+                                  <option>ext</option><option>number</option><option>voicemail</option><option>hangup</option>
+                                </select></label>
+                                <label>Target value<input class="w-full border rounded p-1.5" x-model="tplForm.config.target.val"></label>
+                              </div>
+                            </div>
+                          </template>
+
+                          <template x-if="tplForm.kind==='ring_group'">
+                            <div class="space-y-2">
+                              <label>Trigger (số nội bộ gọi để vào nhóm)<input class="w-full border rounded p-1.5" x-model="tplForm.config.trigger" placeholder="vd sales_queue"></label>
+                              <label>Danh sách ext (cách nhau dấu phẩy)<input class="w-full border rounded p-1.5" :value="(tplForm.config.exts||[]).join(',')" @input="tplForm.config.exts=$event.target.value.split(',').map(s=>s.trim()).filter(Boolean)"></label>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Strategy<select class="w-full border rounded p-1.5" x-model="tplForm.config.strategy">
+                                  <option>simultaneous</option><option>sequential</option></select></label>
+                                <label>Ring seconds<input type="number" class="w-full border rounded p-1.5" x-model.number="tplForm.config.ring_seconds"></label>
+                              </div>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Fallback kind<select class="w-full border rounded p-1.5" x-model="tplForm.config.fallback.kind">
+                                  <option value="">—</option><option>ext</option><option>voicemail</option><option>hangup</option>
+                                </select></label>
+                                <label>Fallback value<input class="w-full border rounded p-1.5" x-model="tplForm.config.fallback.val"></label>
+                              </div>
+                            </div>
+                          </template>
+
+                          <template x-if="tplForm.kind==='business_hours'">
+                            <div class="space-y-2">
+                              <label>Trigger<input class="w-full border rounded p-1.5" x-model="tplForm.config.trigger" placeholder="vd bh_main"></label>
+                              <label>Timezone<input class="w-full border rounded p-1.5" x-model="tplForm.config.timezone" placeholder="Asia/Ho_Chi_Minh"></label>
+                              <label>Giờ mở cửa JSON<textarea class="w-full border rounded p-1.5 font-mono text-xs" rows=3
+                                    :value="JSON.stringify(tplForm.config.open_hours||[])"
+                                    @input="try { tplForm.config.open_hours = JSON.parse($event.target.value); } catch(e){}"></textarea>
+                              <p class="text-xs text-slate-500">Vd: [{"day":1,"from":"09:00","to":"17:00"},{"day":2,"from":"09:00","to":"17:00"}]</p></label>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Open target kind<select class="w-full border rounded p-1.5" x-model="tplForm.config.open_target.kind"><option>ext</option><option>number</option></select></label>
+                                <label>Open target val<input class="w-full border rounded p-1.5" x-model="tplForm.config.open_target.val"></label>
+                              </div>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Closed target kind<select class="w-full border rounded p-1.5" x-model="tplForm.config.closed_target.kind"><option>ext</option><option>number</option></select></label>
+                                <label>Closed target val<input class="w-full border rounded p-1.5" x-model="tplForm.config.closed_target.val"></label>
+                              </div>
+                            </div>
+                          </template>
+
+                          <template x-if="tplForm.kind==='ivr'">
+                            <div class="space-y-2">
+                              <label>Trigger<input class="w-full border rounded p-1.5" x-model="tplForm.config.trigger" placeholder="vd ivr_main"></label>
+                              <label>Greeting file (trong /var/lib/freeswitch/recordings/tenant_&lt;id&gt;/)<input class="w-full border rounded p-1.5" x-model="tplForm.config.greeting_file" placeholder="greeting.wav"></label>
+                              <label>Timeout (ms)<input type="number" class="w-full border rounded p-1.5" x-model.number="tplForm.config.timeout_ms"></label>
+                              <label>Phím → ext/số (JSON)<textarea class="w-full border rounded p-1.5 font-mono text-xs" rows=4
+                                    :value="JSON.stringify(tplForm.config.keys||{})"
+                                    @input="try { tplForm.config.keys = JSON.parse($event.target.value); } catch(e){}"></textarea>
+                              <p class="text-xs text-slate-500">Vd: {"1":{"kind":"ext","val":"1001"},"2":{"kind":"ext","val":"1002"}}</p></label>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Default kind<select class="w-full border rounded p-1.5" x-model="tplForm.config.default.kind"><option>ext</option><option>number</option></select></label>
+                                <label>Default val<input class="w-full border rounded p-1.5" x-model="tplForm.config.default.val"></label>
+                              </div>
+                            </div>
+                          </template>
+                        </div>
+                      </template>
+                      <div class="flex justify-end gap-2 pt-2">
+                        <button @click="tplForm=null" class="ghostbtn">Huỷ</button>
+                        <button @click="saveTpl()" class="primary">Lưu</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- LIMITS -->
+                <div x-show="detail.tab==='limits'">
+                  <h3 class="text-md font-medium mb-3">Giới hạn &amp; chính sách outbound</h3>
+                  <template x-if="limits">
+                    <div class="bg-white rounded shadow p-4 space-y-3 text-sm max-w-2xl">
+                      <div class="grid grid-cols-2 gap-3">
+                        <label>Trunks max (0=∞)<input type="number" :disabled="me.role!=='superadmin'" class="w-full border rounded p-1.5" x-model.number="limits.trunks_max"></label>
+                        <label>IVR / dialplan templates max<input type="number" :disabled="me.role!=='superadmin'" class="w-full border rounded p-1.5" x-model.number="limits.ivr_max"></label>
+                      </div>
+                      <label>Outbound policy<select :disabled="me.role!=='superadmin'" class="w-full border rounded p-1.5" x-model="limits.outbound_policy">
+                        <option value="open">open (không chặn gì)</option>
+                        <option value="vn-only">vn-only</option>
+                        <option value="vn+intl">vn+intl</option>
+                        <option value="custom">custom (danh sách allow)</option>
+                      </select></label>
+                      <label>Outbound allow (regex, mỗi dòng)<textarea :disabled="me.role!=='superadmin'" class="w-full border rounded p-1.5 font-mono text-xs" rows=3
+                             :value="(limits.outbound_allow||[]).join('\n')"
+                             @input="limits.outbound_allow=$event.target.value.split('\n').map(s=>s.trim()).filter(Boolean)"></textarea>
+                      <label>Outbound deny (regex)<textarea :disabled="me.role!=='superadmin'" class="w-full border rounded p-1.5 font-mono text-xs" rows=3
+                             :value="(limits.outbound_deny||[]).join('\n')"
+                             @input="limits.outbound_deny=$event.target.value.split('\n').map(s=>s.trim()).filter(Boolean)"></textarea>
+                      <label class="flex items-center gap-2">
+                        <input type="checkbox" :disabled="me.role!=='superadmin'" x-model="limits.allow_custom_trunk">
+                        Cho phép tenant tự thêm trunk
+                      </label>
+                      <label>Shared gateways (tên gateway của Tekomi mà tenant được dùng)<input :disabled="me.role!=='superadmin'" class="w-full border rounded p-1.5"
+                             :value="(limits.allowed_shared_gateways||[]).join(',')"
+                             @input="limits.allowed_shared_gateways=$event.target.value.split(',').map(s=>s.trim()).filter(Boolean)"></label>
+                      <div class="flex gap-2 pt-2">
+                        <button x-show="me.role==='superadmin'" @click="saveLimits()" class="primary">Lưu</button>
+                      </div>
+                    </div>
+                  </template>
                 </div>
 
                 <!-- CDR -->
@@ -693,10 +908,80 @@ function adminApp() {
     loginForm: {username:'', password:''}, loginErr: '',
     nav: [],
     tenants: [], detail: null, extensions: [], dids: [], cdr: [],
+    trunks: [], tpls: [], limits: null, newTplKind: 'did_forward',
+    trunkForm: null, tplForm: null,
     webhook: {}, webhookLog: [], adminUsers: [], audit: [],
     dash: { range: '7', tenantID: '', data: null },
     chartCache: {},
     tenantForm: null, extForm: null, userForm: null,
+
+    // ----- TRUNKS -----
+    openTrunkForm(t) {
+      this.trunkForm = t ? Object.assign({auth_pass: ''}, t) : {
+        name:'', host:'', port:5060, transport:'udp', auth_mode:'register',
+        auth_user:'', auth_pass:'', caller_id:'', enabled:true, notes:'',
+      };
+    },
+    async saveTrunk() {
+      const t = this.trunkForm; this.trunkForm = null;
+      try {
+        if (t.id) await api('api/tenants/' + this.detail.id + '/trunks/' + t.id, {method:'PUT', body: JSON.stringify(t)});
+        else {
+          const r = await api('api/tenants/' + this.detail.id + '/trunks', {method:'POST', body: JSON.stringify(t)});
+          alert('Trunk tạo xong.\nGateway tên: ' + r.gateway_name + '\n' + (r.note||''));
+        }
+        this.tabChanged();
+      } catch(e){ alert(e.message); }
+    },
+    async deleteTrunk(t) {
+      if (!confirm('Xoá trunk ' + t.name + '?')) return;
+      try { await api('api/tenants/' + this.detail.id + '/trunks/' + t.id, {method:'DELETE'}); this.tabChanged(); }
+      catch(e){ alert(e.message); }
+    },
+
+    // ----- DIALPLAN TEMPLATES -----
+    openTplForm(t, kind) {
+      const skeletons = {
+        did_forward: {did:'', target:{kind:'ext', val:''}},
+        ring_group: {trigger:'', exts:[], strategy:'simultaneous', ring_seconds:30, fallback:{kind:'', val:''}},
+        business_hours: {trigger:'', timezone:'Asia/Ho_Chi_Minh', open_hours:[], holidays:[], open_target:{kind:'ext',val:''}, closed_target:{kind:'ext',val:''}},
+        ivr: {trigger:'', greeting_file:'', timeout_ms:5000, keys:{}, default:{kind:'ext', val:''}},
+      };
+      this.tplForm = t ? Object.assign({}, t, {config: Object.assign(skeletons[kind], t.config || {})}) : {
+        name:'', kind, enabled:true, config: skeletons[kind],
+      };
+    },
+    async saveTpl() {
+      const t = this.tplForm; this.tplForm = null;
+      const payload = {name: t.name, kind: t.kind, enabled: t.enabled, config: t.config};
+      try {
+        if (t.id) await api('api/tenants/' + this.detail.id + '/dialplan/' + t.id, {method:'PUT', body: JSON.stringify(payload)});
+        else await api('api/tenants/' + this.detail.id + '/dialplan', {method:'POST', body: JSON.stringify(payload)});
+        this.tabChanged();
+      } catch(e){ alert(e.message); }
+    },
+    async deleteTpl(t) {
+      if (!confirm('Xoá template "' + t.name + '"?')) return;
+      try { await api('api/tenants/' + this.detail.id + '/dialplan/' + t.id, {method:'DELETE'}); this.tabChanged(); }
+      catch(e){ alert(e.message); }
+    },
+    async previewTpl(t) {
+      try {
+        const r = await fetch('api/tenants/' + this.detail.id + '/dialplan/' + t.id + '/preview',
+          {credentials:'include'});
+        const xml = await r.text();
+        alert(xml);
+      } catch(e){ alert(e.message); }
+    },
+
+    // ----- LIMITS -----
+    async loadLimits() {
+      try { this.limits = await api('api/tenants/' + this.detail.id + '/limits'); } catch(e){}
+    },
+    async saveLimits() {
+      try { await api('api/tenants/' + this.detail.id + '/limits', {method:'PUT', body: JSON.stringify(this.limits)}); alert('Đã lưu'); }
+      catch(e){ alert(e.message); }
+    },
     pwd: { old:'', new1:'', new2:'', msg:'' },
 
     async init() {
@@ -772,6 +1057,12 @@ function adminApp() {
         this.dids = await api('api/tenants/' + id + '/dids');
       }
       if (tab==='dids') { this.dids = await api('api/tenants/' + id + '/dids'); }
+      if (tab==='trunks') { this.trunks = await api('api/tenants/' + id + '/trunks'); }
+      if (tab==='dialplan') {
+        this.tpls = await api('api/tenants/' + id + '/dialplan');
+        this.dids = await api('api/tenants/' + id + '/dids');
+      }
+      if (tab==='limits') { await this.loadLimits(); }
       if (tab==='cdr') { this.cdr = await api('api/tenants/' + id + '/cdr'); }
       if (tab==='webhook') {
         this.webhook = await api('api/tenants/' + id + '/webhook');

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
@@ -53,9 +55,6 @@ func TestTenantScope_RolePinning(t *testing.T) {
 	}
 }
 
-// Role × action matrix. We don't hit the DB here; we assert the decision
-// each role would get for every write action the API exposes. This is the
-// single source of truth the SPA mirrors in its "hide the button" logic.
 func TestRoleWriteGate(t *testing.T) {
 	cases := []struct {
 		role string
@@ -87,7 +86,6 @@ func TestProtectedDefaultExt(t *testing.T) {
 	}
 }
 
-// Password-generator produces enough entropy and distinct values.
 func TestGeneratePassword(t *testing.T) {
 	a := generatePassword()
 	b := generatePassword()
@@ -99,7 +97,6 @@ func TestGeneratePassword(t *testing.T) {
 	}
 }
 
-// parseRange defaults and bounds.
 func TestParseRange(t *testing.T) {
 	r := httptest.NewRequest("GET", "/x", nil)
 	from, to, err := parseRange(r)
@@ -118,5 +115,147 @@ func TestParseRange(t *testing.T) {
 	from3, to3, _ := parseRange(r3)
 	if from3.Year() != 2026 || to3.Year() != 2026 {
 		t.Fatalf("explicit range lost: from=%v to=%v", from3, to3)
+	}
+}
+
+// ---------- Phase 2e: SSRF / trunk-host guard ----------
+
+func TestSafeOutboundHost(t *testing.T) {
+	bad := []string{
+		"127.0.0.1", "127.1.2.3", "::1",
+		"10.0.0.1", "172.16.0.1", "172.31.255.1", "192.168.1.5",
+		"169.254.169.254", // AWS metadata
+		"localhost.local", "pbx.internal",
+		"", " ",
+	}
+	for _, h := range bad {
+		if err := safeOutboundHost(h); err == nil {
+			t.Errorf("expected refusal for %q", h)
+		}
+	}
+	good := []string{
+		"8.8.8.8", "1.1.1.1",
+		"125.212.225.105", "103.69.97.113",
+	}
+	for _, h := range good {
+		if err := safeOutboundHost(h); err != nil {
+			t.Errorf("expected accept for %q, got %v", h, err)
+		}
+	}
+}
+
+func TestTrunkNameSanitize(t *testing.T) {
+	cases := map[string]string{
+		"demo":        "demo",
+		"Demo-Trunk1": "Demo-Trunk1",
+		"a b c":       "abc",
+		"<script>":    "script",
+		"../etc":      "etc",
+	}
+	for in, want := range cases {
+		if got := trunkNameSanitize(in); got != want {
+			t.Errorf("sanitize(%q) = %q want %q", in, got, want)
+		}
+	}
+}
+
+// ---------- Phase 2e: XML escape ----------
+
+func TestXMLEscape(t *testing.T) {
+	cases := map[string]string{
+		`hello`:                 `hello`,
+		`<script>alert(1)</script>`: `&lt;script&gt;alert(1)&lt;/script&gt;`,
+		`a & b`:                 `a &amp; b`,
+		`"q"`:                   `&quot;q&quot;`,
+		`'s`:                    `&apos;s`,
+	}
+	for in, want := range cases {
+		if got := xmlEscape(in); got != want {
+			t.Errorf("xmlEscape(%q) = %q want %q", in, got, want)
+		}
+	}
+}
+
+func TestTemplateSlug(t *testing.T) {
+	cases := map[string]string{
+		"Morning IVR":      "MorningIVR",
+		"ring group #1":    "ringgroup1",
+		"../../etc/passwd": "etcpasswd",
+		"":                 "t",
+	}
+	for in, want := range cases {
+		if got := templateSlug(in); got != want {
+			t.Errorf("slug(%q) = %q want %q", in, got, want)
+		}
+	}
+}
+
+// ---------- Phase 2e: validateTrunkReq ----------
+
+func TestValidateTrunkReq(t *testing.T) {
+	// Good minimal.
+	g := trunkReq{Name: "demo", Host: "8.8.8.8"}
+	if err := validateTrunkReq(&g); err != nil {
+		t.Fatalf("expected ok, got %v", err)
+	}
+	if g.Port != 5060 {
+		t.Errorf("port default = %d", g.Port)
+	}
+	if g.Transport != "udp" {
+		t.Errorf("transport default = %q", g.Transport)
+	}
+	// Bad transport.
+	b := trunkReq{Name: "demo", Host: "8.8.8.8", Transport: "sctp"}
+	if err := validateTrunkReq(&b); err == nil {
+		t.Errorf("expected transport error")
+	}
+	// Bad name characters.
+	b2 := trunkReq{Name: "demo trunk", Host: "8.8.8.8"}
+	if err := validateTrunkReq(&b2); err == nil {
+		t.Errorf("expected name error")
+	}
+	// Missing host.
+	b3 := trunkReq{Name: "demo"}
+	if err := validateTrunkReq(&b3); err == nil {
+		t.Errorf("expected host error")
+	}
+}
+
+// ---------- Phase 2e: template trigger regex quoting ----------
+
+func TestTemplateTrigger(t *testing.T) {
+	cfg := json.RawMessage(`{"did":"02899962638"}`)
+	trig, err := templateTrigger("did_forward", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(trig, "02899962638") {
+		t.Errorf("trigger missing did: %q", trig)
+	}
+	// Reject raw XML/regex meta sneaking through.
+	bad := json.RawMessage(`{"did":".*"}`)
+	if _, err := templateTrigger("did_forward", bad); err == nil {
+		t.Errorf("expected rejection of regex meta")
+	}
+	badSlug := json.RawMessage(`{"trigger":"../etc"}`)
+	if _, err := templateTrigger("ring_group", badSlug); err == nil {
+		t.Errorf("expected ring_group slug refusal")
+	}
+	goodSlug := json.RawMessage(`{"trigger":"sales_queue"}`)
+	trig2, err := templateTrigger("ring_group", goodSlug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trig2 != "^sales_queue$" {
+		t.Errorf("trigger: %q", trig2)
+	}
+}
+
+func TestFirstNonZero(t *testing.T) {
+	if firstNonZero(0, 5060) != 5060 {
+		t.Fail()
+	}
+	if firstNonZero(5080, 5060) != 5080 {
+		t.Fail()
 	}
 }

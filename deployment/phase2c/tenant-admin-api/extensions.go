@@ -69,6 +69,8 @@ func (s *server) tenantExtensionsCRUD(w http.ResponseWriter, r *http.Request, te
 		case http.MethodGet:
 			s.listExtensionsRich(w, r, tenantID)
 		case http.MethodPost:
+			if !roleAllowsWrite(se.Role) { writeErr(w, http.StatusForbidden, "forbidden"); return }
+			if !roleAllowsWrite(se.Role) { writeErr(w, 403, "forbidden"); return }
 			s.createExtension(w, r, se, tenantID)
 		default:
 			writeErr(w, http.StatusMethodNotAllowed, "method")
@@ -100,14 +102,17 @@ func (s *server) tenantExtensionsCRUD(w http.ResponseWriter, r *http.Request, te
 	}
 	switch sub {
 	case "password":
+		if !roleAllowsWrite(se.Role) { writeErr(w, 403, "forbidden"); return }
 		s.resetExtPassword(w, r, se, tenantID, extID)
 	case "":
 		switch r.Method {
 		case http.MethodGet:
 			s.getExtension(w, r, extID)
 		case http.MethodPut:
+			if !roleAllowsWrite(se.Role) { writeErr(w, 403, "forbidden"); return }
 			s.updateExtension(w, r, se, tenantID, extID)
 		case http.MethodDelete:
+			if !roleAllowsWrite(se.Role) { writeErr(w, 403, "forbidden"); return }
 			s.deleteExtension(w, r, se, tenantID, extID)
 		default:
 			writeErr(w, http.StatusMethodNotAllowed, "method")

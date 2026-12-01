@@ -100,6 +100,9 @@ func main() {
 	mux.HandleFunc("/api/audit", s.needAuth(s.handleAuditList))
 	mux.HandleFunc("/api/dids", s.needAuth(s.handleDIDs))
 	mux.HandleFunc("/api/dashboard", s.needAuth(s.handleGlobalDashboard))
+	// Phase 2e handled inside handleTenantsItem subroutes:
+	//   /api/tenants/:id/trunks(/...), /dialplan(/...), /limits,
+	//   /outbound-rules
 	// --- End-user portal ---
 	mux.HandleFunc("/api/portal/login", s.handlePortalLogin)
 	mux.HandleFunc("/api/portal/logout", s.needPortalAuth(s.handlePortalLogout))
@@ -582,6 +585,14 @@ func (s *server) handleTenantsItem(w http.ResponseWriter, r *http.Request) {
 		s.tenantUsage(w, r, tenantID)
 	case "dashboard":
 		s.tenantDashboard(w, r, tenantID, false)
+	case "trunks":
+		s.tenantTrunksCRUD(w, r, tenantID, se, parts[2:])
+	case "dialplan":
+		s.handleTemplates(w, r, tenantID, se, parts[2:])
+	case "limits":
+		s.handleTenantLimits(w, r, tenantID, se)
+	case "outbound-rules":
+		s.handleOutboundRules(w, r, tenantID, se)
 	case "webhook":
 		if len(parts) > 2 && parts[2] == "test" {
 			s.tenantWebhookTest(w, r, tenantID)

@@ -253,3 +253,120 @@ docker run -d --name tenant-admin-api --restart always \
 
 nginx config on `/pbx-admin/` already proxies to `127.0.0.1:8088` with the
 login rate-limit; nothing to change in nginx for Phase 2d.
+## Phase 2e — per-tenant trunks, template-based dialplan, outbound-prefix policy
+
+Builds on phase2d with the knobs a tenant actually needs to self-serve
+routing without ever typing XML.
+
+| Deliverable | Where |
+|---|---|
+| Schema: tenant limits, `tenant_trunks`, `tenant_outbound_rules`, `tenant_dialplan_templates`, `tenant_outbound_allowed()` fn | `deployment/phase2c/08_phase2e.sql` |
+| Trunk CRUD → writes a sofia gateway in the `external` profile; SSRF host guard; `trunks_max` + `allow_custom_trunk` enforcement | `tenant-admin-api/trunks.go` |
+| Outbound rules (prefix → trunk / shared gateway), tenant limits CRUD | `tenant-admin-api/trunks.go` |
+| Template dialplan compiler: `did_forward`, `ring_group`, `business_hours`, `ivr`; XML-safe; ext/number destinations validated per tenant | `tenant-admin-api/dialplan_templates.go` |
+| Quota guard extended with `tenant_outbound_allowed` check (system-level enforcement, not just UI) | `08_phase2e.sql` DO-block |
+| Extended RBAC: supervisor is now a first-class role (read-only tenant staff) | `main.go` + `supervisor.go` |
+| Go unit tests: SSRF guard matrix, XML escape, template slug, trigger quoting, trunk-req validator | `main_test.go` |
+| SPA tabs: Trunks, Dialplan (with per-kind forms + XML preview), Limits (superadmin editable) | `tenant-admin-api/web/index.html` |
+
+### Role matrix (BE-enforced)
+
+| Capability \ Role | superadmin | tenant_admin | supervisor | user |
+|---|---|---|---|---|
+| CRUD tenants, limits, DID add    | ✅ | ❌  | ❌  | ❌ |
+| Trunk CRUD (own tenant)          | ✅ | ✅* | ❌  | ❌ |
+| Dialplan templates (own tenant)  | ✅ | ✅  | ❌  | ❌ |
+| Extension CRUD (own tenant)      | ✅ | ✅  | ❌  | ❌ |
+| Assign DID → ext (dialplan)      | ✅ | ✅  | ❌  | ❌ |
+| Read dashboard / CDR / audit of own tenant | ✅ | ✅ | ✅ | ❌ |
+| Portal of own ext                | n/a | n/a | n/a | ✅ |
+
+\* tenant_admin can add trunks only if `tenants.allow_custom_trunk = true`;
+otherwise their only outbound path is via `allowed_shared_gateways`.
+
+### Outbound prefix policy
+
+`outbound_policy` picks the enforcement mode:
+- `open`     — anything goes (default tenant keeps this)
+- `vn-only`  — `0XXXXXXXXXX` or `1XXX`
+- `vn+intl`  — the above plus `00…`
+- `custom`   — only values matching one of `outbound_allow[]`
+
+`outbound_deny[]` is checked first regardless of mode. New tenants get
+`^1900`, `^1800`, `^113$`, `^114$`, `^115$` as the always-deny baseline.
+
+The quota guard dialplan extension (tenant_quota_guard, position 0 of
+default) now runs **three** conditions in sequence:
+1. resolve `tenant_id`, `tenant_may_call`, `tenant_outbound_ok` from DB
+2. refuse if `tenant_may_call='f'` (suspended / over cap) → 503 + hangup
+3. refuse if `tenant_outbound_ok='f'` (prefix policy) → 503 + hangup
+
+Every refusal logs with the tenant_id + destination so the audit ladder in
+`WARNING tenant ... blocking ...` is greppable.
+
+### Trunk SSRF guard
+
+`safeOutboundHost` refuses:
+- loopback (127/8, ::1)
+- link-local (169.254/16, fe80::/10)
+- RFC1918 (10/8, 172.16/12, 192.168/16)
+- multicast / unspecified
+- the cloud metadata address `169.254.169.254`
+- `*.local` and `*.internal` hostnames
+- DNS names that resolve to any of the above
+
+Covered by `TestSafeOutboundHost` in `main_test.go`.
+
+### Template compiler guarantees
+
+- Every user-supplied name / trigger / did is matched against a regex
+  before it hits the dialplan, so a `.*` regex or an XML attribute
+  break-out can't slip in via a template config.
+- Destinations resolve server-side: `ext` must exist in the tenant,
+  `number` must pass `tenant_outbound_allowed`, `voicemail` is an ext in
+  the tenant, `hangup` has no payload.
+- XML preview escapes `& < > " '` so a pasted name like
+  `<script>alert(1)</script>` renders harmlessly.
+- `dialplan_conditions.break` is always populated (`on-false`) — never
+  NULL, which CustomPBX would refuse to load.
+- IVR greeting file names are confined to
+  `/var/lib/freeswitch/recordings/tenant_<id>/`; `..` and leading `/`
+  are refused.
+
+### Smoke tested on VPS 43.240.117.122
+
+- `GET /api/tenants/3/limits` returns phase2e defaults; superadmin PUT
+  200, tenant_admin PUT 403.
+- `tenant_outbound_allowed(3,'0963100026')=t`, `(3,'19005678')=f`,
+  `(3,'001144...')=f` (vn-only), `(1,...)=t` (default open).
+- tenant_admin creates `demo_trunk_1` (`203.0.113.5`) → 201 + row in
+  `config_sofia_profile_gateways` as `t3_demo_trunk_1`; sofia rescan
+  surfaces it as TRYING (expected for a dummy host).
+- SSRF guard refuses `127.0.0.1`, `192.168.1.5`, `169.254.169.254`
+  → all 400.
+- `trunks_max=2` → third trunk 409.
+- did_forward / ring_group / business_hours templates compile to
+  position-ordered conditions + actions, no NULLs; `ivr_max=3` → 4th
+  template 409.
+- supervisor can GET dashboard/CDR/ext/trunks/dialplan/limits (all 200)
+  but all POST/PUT/DELETE → 403.
+- cross-tenant trunk/template POST → 403.
+- Preview endpoint returns XML with `&` escapes.
+- Hồi quy: `sofia status` still shows internal profile RUNNING (10),
+  oneconnect/callbot unchanged, default tenant ext 1001-1004/1098/1099 +
+  `inbound_02899962638` / `inbound_02483801899` dialplan intact.
+
+### Known limitations / deferred
+
+- IVR greeting file **upload** (multipart) not shipped — the admin must
+  drop files into `tenant_<id>/` via sftp for now. The template config
+  only picks a filename.
+- The `business_hours` compiler uses FS `${cond(${strftime_tz(...)})}`,
+  which requires `mod_commands` + `mod_dptools` (both are loaded in a
+  stock FS). Not verified for every locale; tested with `Asia/Ho_Chi_Minh`.
+- Supervisor listen / whisper / barge on a live channel — still deferred
+  with the Phase 2d ESL coupling.
+- Trunk status polling (UP/DOWN from OPTIONS ping) — currently reported
+  by `sofia status gateway`, not surfaced in the SPA. The gateway row
+  carries the state the operator needs; wiring it into the SPA is a
+  follow-up.
