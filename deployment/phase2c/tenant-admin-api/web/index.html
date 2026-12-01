@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tenant Admin — Tekomi PBX</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js"></script>
+<style>
+  body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+  .pill { @apply inline-block px-2 py-0.5 rounded-full text-xs font-medium; }
+</style>
+</head>
+<body class="bg-slate-50 text-slate-800">
+<div x-data="adminApp()" x-init="init()" class="min-h-screen">
+
+  <!-- Login -->
+  <template x-if="!me">
+    <div class="min-h-screen grid place-items-center">
+      <form @submit.prevent="login()" class="bg-white rounded-xl shadow p-8 w-96 space-y-4">
+        <h1 class="text-xl font-semibold">Tekomi PBX — Tenant Admin</h1>
+        <input x-model="loginForm.username" placeholder="Username" class="w-full border rounded p-2" autofocus>
+        <input x-model="loginForm.password" type="password" placeholder="Password" class="w-full border rounded p-2">
+        <button class="w-full py-2 rounded bg-slate-800 text-white">Sign in</button>
+        <div x-show="loginErr" class="text-red-600 text-sm" x-text="loginErr"></div>
+      </form>
+    </div>
+  </template>
+
+  <!-- App -->
+  <template x-if="me">
+    <div class="flex">
+      <aside class="w-56 h-screen sticky top-0 bg-slate-900 text-slate-100 p-4 space-y-1">
+        <div class="font-semibold text-lg mb-4">PBX Admin</div>
+        <template x-for="t in nav" :key="t.id">
+          <button @click="view = t.id"
+                  :class="view === t.id ? 'bg-slate-700' : 'hover:bg-slate-800'"
+                  class="w-full text-left px-3 py-2 rounded flex items-center gap-2 text-sm">
+            <span x-text="t.icon"></span><span x-text="t.label"></span>
+          </button>
+        </template>
+        <div class="pt-4 mt-4 border-t border-slate-700 text-xs">
+          <div class="opacity-70" x-text="me.username"></div>
+          <div class="opacity-50" x-text="me.role"></div>
+          <button @click="logout()" class="mt-2 text-slate-300 hover:text-white">Sign out</button>
+        </div>
+      </aside>
+
+      <main class="flex-1 p-6 max-w-6xl">
+        <!-- Tenants -->
+        <section x-show="view === 'tenants'">
+          <div class="flex items-center justify-between mb-4">
+            <h2 class="text-xl font-semibold">Tenants</h2>
+            <button x-show="me.role === 'superadmin'" @click="openTenantForm(null)"
+                    class="bg-slate-800 text-white px-3 py-1.5 rounded text-sm">+ New</button>
+          </div>
+          <div class="bg-white shadow rounded overflow-hidden">
+            <table class="min-w-full text-sm">
+              <thead class="bg-slate-100">
+                <tr><th class="p-2 text-left">Slug</th><th class="p-2 text-left">Name</th>
+                    <th class="p-2">Status</th><th class="p-2">Ext</th>
+                    <th class="p-2">Calls today</th><th class="p-2">Minutes today</th>
+                    <th class="p-2">Live</th><th class="p-2">Quota (min)</th><th></th></tr>
+              </thead>
+              <tbody>
+                <template x-for="t in tenants" :key="t.id">
+                  <tr class="border-t hover:bg-slate-50">
+                    <td class="p-2 font-mono text-xs" x-text="t.slug"></td>
+                    <td class="p-2" x-text="t.name"></td>
+                    <td class="p-2 text-center">
+                      <span class="pill" :class="{
+                        'bg-green-100 text-green-800': t.status==='active',
+                        'bg-yellow-100 text-yellow-800': t.status==='suspended',
+                        'bg-slate-200 text-slate-600': t.status==='archived'
+                      }" x-text="t.status"></span>
+                    </td>
+                    <td class="p-2 text-center" x-text="t.extensions_count"></td>
+                    <td class="p-2 text-center" x-text="t.calls_today"></td>
+                    <td class="p-2 text-center" x-text="Math.round(t.minutes_used_today * 10) / 10"></td>
+                    <td class="p-2 text-center" x-text="t.concurrent_now"></td>
+                    <td class="p-2 text-center" x-text="t.plan_minutes_quota || '∞'"></td>
+                    <td class="p-2 text-right">
+                      <button @click="openTenantDetail(t)" class="text-slate-600 hover:underline text-sm">Open</button>
+                    </td>
+                  </tr>
+                </template>
+                <tr x-show="tenants.length === 0"><td colspan="9" class="p-4 text-center text-slate-500">No tenants.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Detail -->
+        <section x-show="view === 'detail' && current">
+          <button @click="view='tenants'" class="text-sm text-slate-600 hover:underline mb-3">← Back</button>
+          <h2 class="text-xl font-semibold" x-text="current && (current.name + ' (' + current.slug + ')')"></h2>
+
+          <div class="grid grid-cols-4 gap-4 mt-4">
+            <div class="bg-white p-4 rounded shadow">
+              <div class="text-xs text-slate-500">Calls today</div>
+              <div class="text-2xl font-semibold" x-text="current.calls_today"></div>
+            </div>
+            <div class="bg-white p-4 rounded shadow">
+              <div class="text-xs text-slate-500">Minutes today</div>
+              <div class="text-2xl font-semibold" x-text="Math.round(current.minutes_used_today * 10) / 10"></div>
+            </div>
+            <div class="bg-white p-4 rounded shadow">
+              <div class="text-xs text-slate-500">Concurrent</div>
+              <div class="text-2xl font-semibold" x-text="current.concurrent_now"></div>
+              <div class="text-xs text-slate-400">cap <span x-text="current.concurrent_max || '∞'"></span></div>
+            </div>
+            <div class="bg-white p-4 rounded shadow">
+              <div class="text-xs text-slate-500">Extensions</div>
+              <div class="text-2xl font-semibold" x-text="current.extensions_count"></div>
+              <div class="text-xs text-slate-400">cap <span x-text="current.plan_extensions_max || '∞'"></span></div>
+            </div>
+          </div>
+
+          <div class="mt-6 bg-white rounded shadow p-4">
+            <div class="flex items-center justify-between">
+              <h3 class="font-medium">Webhook</h3>
+              <div class="space-x-2">
+                <button @click="testWebhook()" class="text-sm px-2 py-1 bg-slate-100 rounded">Send test</button>
+                <button @click="editingWebhook = !editingWebhook" class="text-sm text-slate-600 hover:underline">Edit</button>
+              </div>
+            </div>
+            <template x-if="!editingWebhook">
+              <div class="mt-2 text-sm space-y-1">
+                <div><span class="text-slate-500">URL:</span> <span class="font-mono" x-text="current.webhook_url || '(none)'"></span></div>
+                <div><span class="text-slate-500">Secret:</span> <span class="font-mono" x-text="current.webhook_secret ? '••••••' : '(none)'"></span></div>
+                <div><span class="text-slate-500">Events:</span> <span class="font-mono" x-text="(current.webhook_events || []).join(', ')"></span></div>
+              </div>
+            </template>
+            <template x-if="editingWebhook">
+              <form @submit.prevent="saveWebhook()" class="mt-2 space-y-2 text-sm">
+                <input x-model="webhookForm.url" placeholder="https://..." class="w-full border rounded p-1.5">
+                <input x-model="webhookForm.secret" placeholder="HMAC secret" class="w-full border rounded p-1.5">
+                <input x-model="webhookForm.eventsCSV" placeholder="call.ended, call.started, webhook.test" class="w-full border rounded p-1.5">
+                <button class="px-3 py-1 bg-slate-800 text-white rounded">Save</button>
+              </form>
+            </template>
+          </div>
+
+          <div class="mt-6 bg-white rounded shadow p-4">
+            <h3 class="font-medium mb-2">Recent webhook deliveries</h3>
+            <table class="min-w-full text-xs">
+              <thead class="text-slate-500">
+                <tr><th class="p-1 text-left">When</th><th>Event</th><th>Status</th><th>Attempt</th><th>HTTP</th><th class="text-left">Error</th></tr>
+              </thead>
+              <tbody>
+                <template x-for="w in webhookLog" :key="w.id">
+                  <tr class="border-t">
+                    <td class="p-1" x-text="(w.created_at || '').replace('T',' ').slice(0, 19)"></td>
+                    <td class="p-1 text-center" x-text="w.event"></td>
+                    <td class="p-1 text-center" x-text="w.status"></td>
+                    <td class="p-1 text-center" x-text="w.attempt"></td>
+                    <td class="p-1 text-center" x-text="w.response_code"></td>
+                    <td class="p-1" x-text="w.error || ''"></td>
+                  </tr>
+                </template>
+                <tr x-show="webhookLog.length === 0"><td colspan="6" class="p-2 text-center text-slate-400">No deliveries yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="mt-6 bg-white rounded shadow p-4">
+            <h3 class="font-medium mb-2">DIDs</h3>
+            <table class="min-w-full text-sm">
+              <thead class="text-slate-500 text-xs"><tr><th class="p-1 text-left">Number</th><th>Direction</th><th class="text-left">Description</th></tr></thead>
+              <tbody>
+                <template x-for="d in dids" :key="d.id">
+                  <tr class="border-t"><td class="p-1 font-mono" x-text="d.number"></td>
+                    <td class="p-1 text-center" x-text="d.direction"></td>
+                    <td class="p-1" x-text="d.description || ''"></td></tr>
+                </template>
+              </tbody>
+            </table>
+            <form x-show="me.role === 'superadmin'" @submit.prevent="addDID()" class="mt-2 flex gap-2">
+              <input x-model="didForm.number" placeholder="Number" class="border rounded p-1 text-sm">
+              <select x-model="didForm.direction" class="border rounded p-1 text-sm">
+                <option value="both">both</option><option value="inbound">inbound</option><option value="outbound">outbound</option>
+              </select>
+              <input x-model="didForm.description" placeholder="Note" class="border rounded p-1 text-sm flex-1">
+              <button class="px-3 py-1 bg-slate-800 text-white rounded text-sm">Add</button>
+            </form>
+          </div>
+
+          <div class="mt-6 bg-white rounded shadow p-4">
+            <h3 class="font-medium mb-2">Extensions</h3>
+            <table class="min-w-full text-sm">
+              <thead class="text-slate-500 text-xs"><tr><th class="p-1">Ext</th><th class="text-left">Domain</th><th>Status</th><th class="text-left">Description</th></tr></thead>
+              <tbody>
+                <template x-for="e in exts">
+                  <tr class="border-t"><td class="p-1 text-center font-mono" x-text="e.ext"></td>
+                    <td class="p-1" x-text="e.domain"></td>
+                    <td class="p-1 text-center" x-text="e.enabled ? 'on' : 'off'"></td>
+                    <td class="p-1" x-text="e.description || ''"></td></tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="mt-6 bg-white rounded shadow p-4">
+            <h3 class="font-medium mb-2">Last CDRs</h3>
+            <table class="min-w-full text-sm">
+              <thead class="text-slate-500 text-xs">
+                <tr><th class="p-1 text-left">Start</th><th class="p-1">Dir</th>
+                    <th class="p-1 text-left">Caller</th><th class="p-1 text-left">Dest</th>
+                    <th class="p-1">Dur</th><th class="p-1">Bill</th><th class="p-1 text-left">Hangup</th></tr>
+              </thead>
+              <tbody>
+                <template x-for="c in cdrs" :key="c.uuid">
+                  <tr class="border-t">
+                    <td class="p-1" x-text="new Date(c.start * 1000).toLocaleString('vi-VN')"></td>
+                    <td class="p-1 text-center" x-text="c.direction"></td>
+                    <td class="p-1 font-mono text-xs" x-text="c.caller_num"></td>
+                    <td class="p-1 font-mono text-xs" x-text="c.destination"></td>
+                    <td class="p-1 text-center" x-text="c.duration + 's'"></td>
+                    <td class="p-1 text-center" x-text="c.billsec + 's'"></td>
+                    <td class="p-1 text-xs" x-text="c.hangup"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <button class="text-xs text-slate-500 hover:underline mt-2" @click="downloadCDRs()">Export CSV</button>
+          </div>
+        </section>
+
+        <!-- Users -->
+        <section x-show="view === 'users'">
+          <div class="flex items-center justify-between mb-4">
+            <h2 class="text-xl font-semibold">Admin users</h2>
+            <button @click="openUserForm()" class="bg-slate-800 text-white px-3 py-1.5 rounded text-sm">+ New</button>
+          </div>
+          <div class="bg-white shadow rounded overflow-hidden">
+            <table class="min-w-full text-sm">
+              <thead class="bg-slate-100">
+                <tr><th class="p-2 text-left">Username</th><th>Role</th><th>Tenant</th><th>Enabled</th><th>Last login</th></tr>
+              </thead>
+              <tbody>
+                <template x-for="u in users" :key="u.id">
+                  <tr class="border-t">
+                    <td class="p-2 font-mono text-xs" x-text="u.username"></td>
+                    <td class="p-2 text-center" x-text="u.role"></td>
+                    <td class="p-2 text-center" x-text="u.tenant_id || '—'"></td>
+                    <td class="p-2 text-center" x-text="u.enabled ? 'yes' : 'no'"></td>
+                    <td class="p-2 text-center text-xs" x-text="u.last_login_at ? u.last_login_at.replace('T', ' ').slice(0, 19) : 'never'"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Grafana embed -->
+        <section x-show="view === 'grafana'" class="h-[90vh]">
+          <iframe :src="grafanaURL()" class="w-full h-full border rounded"></iframe>
+          <div class="text-xs text-slate-400 mt-1">Signed in as <span x-text="me.username"></span><span x-show="me.tenant_slug"> — tenant <span x-text="me.tenant_slug"></span></span></div>
+        </section>
+
+      </main>
+
+      <!-- Tenant form modal -->
+      <div x-show="tenantForm.open" @click.self="tenantForm.open=false"
+           class="fixed inset-0 bg-black/30 grid place-items-center">
+        <form @submit.prevent="submitTenant()" class="bg-white p-6 rounded shadow w-96 space-y-3">
+          <h3 class="font-semibold" x-text="tenantForm.id ? 'Edit tenant' : 'New tenant'"></h3>
+          <input x-model="tenantForm.slug" placeholder="slug (lowercase)" class="w-full border rounded p-2" :disabled="tenantForm.id">
+          <input x-model="tenantForm.name" placeholder="Display name" class="w-full border rounded p-2">
+          <div class="grid grid-cols-2 gap-2">
+            <label class="text-xs text-slate-500">Minutes quota
+              <input type="number" x-model.number="tenantForm.plan_minutes_quota" class="w-full border rounded p-1">
+            </label>
+            <label class="text-xs text-slate-500">Concurrent cap
+              <input type="number" x-model.number="tenantForm.concurrent_max" class="w-full border rounded p-1">
+            </label>
+            <label class="text-xs text-slate-500">Extensions cap
+              <input type="number" x-model.number="tenantForm.plan_extensions_max" class="w-full border rounded p-1">
+            </label>
+            <label class="text-xs text-slate-500">Calls cap/month
+              <input type="number" x-model.number="tenantForm.plan_calls_max" class="w-full border rounded p-1">
+            </label>
+          </div>
+          <div class="text-xs text-slate-500">0 = unlimited for any cap.</div>
+          <div class="flex justify-end gap-2">
+            <button type="button" @click="tenantForm.open=false" class="px-3 py-1 rounded border">Cancel</button>
+            <button class="px-3 py-1 rounded bg-slate-800 text-white">Save</button>
+          </div>
+          <div class="text-red-600 text-sm" x-show="tenantForm.err" x-text="tenantForm.err"></div>
+        </form>
+      </div>
+
+      <!-- User form modal -->
+      <div x-show="userForm.open" @click.self="userForm.open=false"
+           class="fixed inset-0 bg-black/30 grid place-items-center">
+        <form @submit.prevent="submitUser()" class="bg-white p-6 rounded shadow w-96 space-y-3">
+          <h3 class="font-semibold">New admin user</h3>
+          <input x-model="userForm.username" placeholder="username" class="w-full border rounded p-2">
+          <input x-model="userForm.password" type="password" placeholder="password" class="w-full border rounded p-2">
+          <input x-model="userForm.display_name" placeholder="Display name" class="w-full border rounded p-2">
+          <select x-model="userForm.role" class="w-full border rounded p-2">
+            <option value="tenant_admin">tenant_admin</option>
+            <option value="superadmin">superadmin</option>
+          </select>
+          <select x-show="userForm.role==='tenant_admin'" x-model.number="userForm.tenant_id" class="w-full border rounded p-2">
+            <template x-for="t in tenants" :key="t.id">
+              <option :value="t.id" x-text="t.slug + ' — ' + t.name"></option>
+            </template>
+          </select>
+          <div class="flex justify-end gap-2">
+            <button type="button" @click="userForm.open=false" class="px-3 py-1 rounded border">Cancel</button>
+            <button class="px-3 py-1 rounded bg-slate-800 text-white">Save</button>
+          </div>
+          <div class="text-red-600 text-sm" x-show="userForm.err" x-text="userForm.err"></div>
+        </form>
+      </div>
+    </div>
+  </template>
+</div>
+
+<script>
+function adminApp() {
+  return {
+    me: null,
+    view: 'tenants',
+    loginForm: { username: '', password: '' },
+    loginErr: '',
+    tenants: [],
+    users: [],
+    current: null,
+    cdrs: [],
+    exts: [],
+    dids: [],
+    webhookLog: [],
+    editingWebhook: false,
+    webhookForm: { url: '', secret: '', eventsCSV: '' },
+    didForm: { number: '', direction: 'both', description: '' },
+    tenantForm: { open: false, id: null, slug: '', name: '', plan_minutes_quota: 0, plan_calls_max: 0, plan_extensions_max: 0, concurrent_max: 0, err: '' },
+    userForm: { open: false, username: '', password: '', display_name: '', role: 'tenant_admin', tenant_id: null, err: '' },
+
+    get nav() {
+      const n = [{ id: 'tenants', label: 'Tenants', icon: '▦' }];
+      if (this.me && this.me.role === 'superadmin') n.push({ id: 'users', label: 'Admin users', icon: '◉' });
+      n.push({ id: 'grafana', label: 'Grafana', icon: '▲' });
+      return n;
+    },
+
+    async init() {
+      try {
+        const r = await fetch('/api/me');
+        if (r.ok) { this.me = await r.json(); await this.refreshTenants(); if (this.me.role === 'superadmin') await this.refreshUsers(); }
+      } catch (e) {}
+    },
+
+    async login() {
+      this.loginErr = '';
+      const r = await fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(this.loginForm) });
+      if (!r.ok) { this.loginErr = (await r.json()).error || 'login failed'; return; }
+      await this.init();
+    },
+
+    async logout() { await fetch('/api/logout', { method: 'POST' }); this.me = null; },
+
+    async refreshTenants() {
+      const r = await fetch('/api/tenants'); if (r.ok) this.tenants = await r.json();
+    },
+
+    async refreshUsers() {
+      const r = await fetch('/api/users'); if (r.ok) this.users = await r.json();
+    },
+
+    openTenantForm(t) {
+      this.tenantForm = t ? { ...t, open: true, err: '' } : { open: true, id: null, slug: '', name: '', plan_minutes_quota: 0, plan_calls_max: 0, plan_extensions_max: 0, concurrent_max: 0, err: '' };
+    },
+
+    async submitTenant() {
+      this.tenantForm.err = '';
+      const url = this.tenantForm.id ? `/api/tenants/${this.tenantForm.id}` : '/api/tenants';
+      const method = this.tenantForm.id ? 'PUT' : 'POST';
+      const r = await fetch(url, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(this.tenantForm) });
+      if (!r.ok) { this.tenantForm.err = (await r.json()).error || 'error'; return; }
+      this.tenantForm.open = false;
+      await this.refreshTenants();
+    },
+
+    async openTenantDetail(t) {
+      this.current = t;
+      this.view = 'detail';
+      this.editingWebhook = false;
+      this.webhookForm = {
+        url: t.webhook_url || '', secret: t.webhook_secret || '',
+        eventsCSV: (t.webhook_events || []).join(', ')
+      };
+      await Promise.all([
+        fetch(`/api/tenants/${t.id}/cdr`).then(r => r.json()).then(x => this.cdrs = x),
+        fetch(`/api/tenants/${t.id}/extensions`).then(r => r.json()).then(x => this.exts = x),
+        fetch(`/api/tenants/${t.id}/dids`).then(r => r.json()).then(x => this.dids = x),
+        fetch(`/api/tenants/${t.id}/webhook/log`).then(r => r.json()).then(x => this.webhookLog = x),
+        fetch(`/api/tenants/${t.id}`).then(r => r.json()).then(x => this.current = x)
+      ]);
+    },
+
+    async saveWebhook() {
+      const payload = {
+        webhook_url: this.webhookForm.url,
+        webhook_secret: this.webhookForm.secret,
+        webhook_events: this.webhookForm.eventsCSV.split(',').map(s => s.trim()).filter(Boolean)
+      };
+      const r = await fetch(`/api/tenants/${this.current.id}/webhook`, {
+        method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload)
+      });
+      if (r.ok) { this.editingWebhook = false; await this.openTenantDetail(this.current); }
+    },
+
+    async testWebhook() {
+      await fetch(`/api/tenants/${this.current.id}/webhook/test`, { method: 'POST' });
+      setTimeout(() => this.openTenantDetail(this.current), 1500);
+    },
+
+    async addDID() {
+      await fetch(`/api/tenants/${this.current.id}/dids`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(this.didForm)
+      });
+      this.didForm = { number: '', direction: 'both', description: '' };
+      await this.openTenantDetail(this.current);
+    },
+
+    downloadCDRs() {
+      const header = ['start', 'direction', 'caller_num', 'destination', 'duration', 'billsec', 'hangup'];
+      const rows = [header.join(',')].concat(this.cdrs.map(c => [
+        new Date(c.start * 1000).toISOString(), c.direction, c.caller_num, c.destination, c.duration, c.billsec, c.hangup
+      ].map(v => JSON.stringify(v ?? '')).join(',')));
+      const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `cdr-${this.current.slug}-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+    },
+
+    openUserForm() { this.userForm = { open: true, username: '', password: '', display_name: '', role: 'tenant_admin', tenant_id: (this.tenants[0] || {}).id, err: '' }; },
+
+    grafanaURL() {
+      // superadmin sees the dashboard without a tenant filter; tenant_admin is
+      // pinned to their own slug through the template variable so every panel
+      // row-filters server-side. The auth.proxy header is still the real gate.
+      const base = '/grafana/d/tenant-overview/tenant-overview?kiosk';
+      return this.me && this.me.tenant_slug ? base + '&var-tenant=' + encodeURIComponent(this.me.tenant_slug) : base;
+    },
+
+    async submitUser() {
+      this.userForm.err = '';
+      const payload = { ...this.userForm };
+      if (payload.role === 'superadmin') payload.tenant_id = null;
+      const r = await fetch('/api/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+      if (!r.ok) { this.userForm.err = (await r.json()).error || 'error'; return; }
+      this.userForm.open = false;
+      await this.refreshUsers();
+    }
+  };
+}
+</script>
+</body>
+</html>
