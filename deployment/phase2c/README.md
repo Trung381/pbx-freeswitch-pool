@@ -370,3 +370,79 @@ Covered by `TestSafeOutboundHost` in `main_test.go`.
   by `sofia status gateway`, not surfaced in the SPA. The gateway row
   carries the state the operator needs; wiring it into the SPA is a
   follow-up.
+## Phase 2f — media library (IVR greetings) + live trunk status
+
+| Deliverable | Where |
+|---|---|
+| Schema: `tenant_media`, `tenants.media_quota_bytes` | `deployment/phase2c/09_phase2f.sql` |
+| Multipart upload with magic-byte guard (PCM mono 8/16/48 kHz 16-bit WAV, MP3), 5 MiB per file, per-tenant quota (default 50 MiB, 0 = unlimited on default tenant) | `tenant-admin-api/media.go` |
+| Minimal read-only ESL client + `GET /api/tenants/:id/trunks/status` | `tenant-admin-api/esl.go` |
+| SPA tabs: Trunks (now with FS state badge + auto-refresh every 15s), Media (upload / list / play / delete, inline `<audio>` player via auth'd endpoint) | `tenant-admin-api/web/index.html` |
+| Go unit tests: WAV header round-trip, bad-WAV refusals, MP3 magic bytes, sofia-status parser, ESL Content-Length parser, badge mapping | `main_test.go` |
+
+### Deploy note (one new compose-less flag)
+
+The container must now mount the same recordings volume FreeSWITCH uses so
+uploaded files land where FS can read them:
+
+```
+docker run -d --name tenant-admin-api --restart always \
+    --network local_network -p 127.0.0.1:8088:8088 \
+    -v pbx-freeswitch-pool_freeswitch-recordings:/var/lib/freeswitch/recordings \
+    -e DATABASE_URL='postgres://custompbx:custompbx@postgres-host:5432/custompbx?sslmode=disable' \
+    tenant-admin-api:phase2f
+```
+
+### Upload validation
+
+- Body capped at 5 MiB + 1 KiB; anything larger is refused with 413 before
+  we even parse the multipart boundary.
+- Content is rejected on magic-byte inspection alone — Content-Type header
+  and extension are ignored. WAV requires RIFF+WAVE+fmt (PCM, mono,
+  8/16/48 kHz, 16-bit). MP3 is accepted on ID3 or MPEG frame sync.
+- Server generates the on-disk filename (`<ts>_<8 hex>.<ext>`). The
+  client-supplied filename is kept only as display metadata, basename-only.
+  A path like `../../../etc/passwd` becomes the original_name `passwd`;
+  nothing escapes the per-tenant directory.
+- Supervisor + user roles: POST → 403. Tenant admin + superadmin may
+  upload / delete.
+- Streaming download of a file goes through the same authenticated route;
+  nothing is public.
+
+### Trunk status
+
+`GET /api/tenants/:id/trunks/status` runs `api sofia status` over ESL to
+freeswitch-host:8021 (ClueCon password, read-only path), parses the
+gateway rows and tags each with a `badge` one of:
+
+| badge   | state prefix               | color  |
+|---------|----------------------------|--------|
+| up      | `REGED`, `UP`              | green  |
+| trying  | `TRYING`                   | amber  |
+| down    | `NOREG`, `FAIL*`, `DOWN*`  | red    |
+| unknown | anything else              | grey   |
+
+Responses are cached for 5 s so the SPA auto-refresh (15 s interval) can't
+hammer FS. The result is filtered per role:
+- superadmin sees every gateway (own trunks + shared like
+  oneconnect/callbot).
+- tenant_admin + supervisor see their tenant's trunks plus the shared
+  gateways in `tenants.allowed_shared_gateways`.
+
+### How user can self-test on the live admin UI
+
+1. Open https://td1.tekomi.vn/pbx-admin/ and log in as demo-admin (credentials in `pbx-admin-credentials.txt`).
+2. Open the Demo tenant → **Media** tab. Click **+ Upload WAV/MP3** and pick a WAV file (PCM mono 8/16/48 kHz 16-bit) — the upload card shows sample rate / duration back; the file appears in the list with an inline audio player that streams from the same auth'd endpoint.
+3. Try an invalid file (a .txt renamed to .wav, a 2-channel WAV, or anything over 5 MB) → the UI alerts with the exact reason.
+4. Switch to the **Trunks** tab and watch the Status column. `t3_demo_trunk_1` shows as FAIL_WAIT / DOWN (red) because the host 203.0.113.5 is a dummy. Click **↻ Refresh status** to re-poll; the timer in the top-right shows the last refresh time.
+5. As superadmin you'll also see a second small table underneath listing the shared gateways (oneconnect / callbot) with their real NOREG badges — this is deliberately hidden from tenant_admin + supervisor.
+6. Log out, log in as demo-sup → every write button is gone; the Media tab's upload chip disappears; a direct POST would 403.
+
+### Known limitations / deferred
+
+- No server-side resampling of out-of-range WAVs (we refuse them instead;
+  users need to prep the file in Audacity/sox before uploading).
+- Per-tenant media quota is a soft enforce — we won't delete on overflow,
+  we just refuse further uploads (and the SPA shows a used/quota bar).
+- Supervisor live-channel view + listen/whisper/barge are still deferred
+  (parent flagged them earlier).

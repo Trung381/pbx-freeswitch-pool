@@ -262,7 +262,7 @@
                   </span>
                 </div>
                 <div class="border-b mb-4 text-sm flex gap-4 flex-wrap">
-                  <template x-for="tab in ['overview','extensions','dids','trunks','dialplan','limits','cdr','webhook']">
+                  <template x-for="tab in ['overview','extensions','dids','trunks','dialplan','media','limits','cdr','webhook']">
                     <button :class="detail.tab===tab ? 'border-b-2 border-slate-800 text-slate-800 font-medium pb-2' : 'text-slate-500 pb-2'"
                             @click="detail.tab=tab; tabChanged()" x-text="tab"></button>
                   </template>
@@ -380,12 +380,15 @@
                   <div class="flex items-center gap-3 mb-3">
                     <h3 class="text-md font-medium">Trunks (gateway SIP ra PSTN)</h3>
                     <button x-show="canWrite()" @click="openTrunkForm(null)" class="primary">+ New trunk</button>
+                    <button @click="loadTrunkStatus()" class="ghostbtn ml-auto">↻ Refresh status</button>
+                    <span class="text-xs text-slate-500" x-text="trunkStatusAt ? 'cập nhật ' + trunkStatusAt.toLocaleTimeString('vi-VN') : ''"></span>
                   </div>
                   <table class="bg-white shadow rounded w-full text-sm">
                     <thead class="bg-slate-100"><tr>
                       <th class="p-2 text-left">Name</th><th class="p-2 text-left">Gateway</th>
                       <th class="p-2 text-left">Host:Port</th><th class="p-2">Transport</th>
-                      <th class="p-2">Auth</th><th class="p-2">Enabled</th><th></th></tr></thead>
+                      <th class="p-2">Auth</th><th class="p-2">Enabled</th>
+                      <th class="p-2">Status (FS)</th><th></th></tr></thead>
                     <tbody>
                       <template x-for="t in trunks" :key="t.id">
                         <tr class="border-t">
@@ -395,6 +398,10 @@
                           <td class="p-2 text-center" x-text="t.transport"></td>
                           <td class="p-2 text-center" x-text="t.auth_mode"></td>
                           <td class="p-2 text-center" x-text="t.enabled?'✓':'✗'"></td>
+                          <td class="p-2 text-center">
+                            <span class="pill" :class="badgeClass(trunkStatusOf(t.gateway_name))"
+                                  x-text="(trunkStatusOf(t.gateway_name)||{}).state || '—'"></span>
+                          </td>
                           <td class="p-2 text-right space-x-1">
                             <button x-show="canWrite()" class="ghostbtn" @click="openTrunkForm(t)">Sửa</button>
                             <button x-show="canWrite()" class="ghostbtn text-red-600" @click="deleteTrunk(t)">Xoá</button>
@@ -403,6 +410,24 @@
                       </template>
                     </tbody>
                   </table>
+                  <template x-if="me.role==='superadmin' && trunkStatus.length">
+                    <div class="mt-4">
+                      <h4 class="text-xs font-medium text-slate-500 mb-1">Shared gateways (superadmin view)</h4>
+                      <table class="bg-white shadow rounded w-full text-xs">
+                        <thead class="bg-slate-50"><tr><th class="p-2 text-left">Gateway</th>
+                          <th class="p-2 text-left">Data</th><th class="p-2">State</th></tr></thead>
+                        <tbody>
+                          <template x-for="g in trunkStatus.filter(s => !trunks.find(t => t.gateway_name === s.gateway))">
+                            <tr class="border-t"><td class="p-2 font-mono" x-text="g.gateway"></td>
+                              <td class="p-2 font-mono" x-text="g.data"></td>
+                              <td class="p-2 text-center">
+                                <span class="pill" :class="badgeClass(g)" x-text="g.state"></span>
+                              </td></tr>
+                          </template>
+                        </tbody>
+                      </table>
+                    </div>
+                  </template>
                   <p class="text-xs text-slate-500 mt-2">Sau khi tạo/sửa, chạy
                     <code class="bg-slate-100 px-1 rounded">fs_cli -x 'sofia profile external rescan'</code>
                     hoặc restart custompbx-host để FS nạp gateway mới.</p>
@@ -553,6 +578,49 @@
                       </div>
                     </div>
                   </div>
+                </div>
+
+                <!-- MEDIA LIBRARY -->
+                <div x-show="detail.tab==='media'">
+                  <div class="flex items-center gap-3 mb-3">
+                    <h3 class="text-md font-medium">Thư viện âm thanh (IVR greetings)</h3>
+                    <template x-if="canWrite()">
+                      <label class="primary cursor-pointer">+ Upload WAV/MP3
+                        <input type="file" class="hidden" accept=".wav,.mp3,audio/wav,audio/mpeg"
+                               @change="uploadMediaFile($event.target.files[0]); $event.target.value=''">
+                      </label>
+                    </template>
+                    <span class="text-xs text-slate-500" x-show="media.quota_bytes > 0"
+                          x-text="'Đã dùng ' + Math.round((media.total_bytes||0)/1024) + ' KB / ' + Math.round(media.quota_bytes/1024/1024) + ' MB'"></span>
+                  </div>
+                  <p class="text-xs text-slate-500 mb-2">Chỉ nhận WAV PCM mono 8/16/48 kHz 16-bit hoặc MP3. Max 5 MB mỗi file.</p>
+                  <table class="bg-white shadow rounded w-full text-sm">
+                    <thead class="bg-slate-100"><tr>
+                      <th class="p-2 text-left">File</th><th class="p-2 text-left">Tên gốc</th>
+                      <th class="p-2">KB</th><th class="p-2">Hz</th><th class="p-2">s</th>
+                      <th class="p-2">Khi</th><th></th></tr></thead>
+                    <tbody>
+                      <template x-for="f in (media.files||[])" :key="f.id">
+                        <tr class="border-t">
+                          <td class="p-2 font-mono text-xs" x-text="f.filename"></td>
+                          <td class="p-2" x-text="f.original_name || '—'"></td>
+                          <td class="p-2 text-center" x-text="Math.round(f.size_bytes/1024)"></td>
+                          <td class="p-2 text-center" x-text="f.sample_rate || '—'"></td>
+                          <td class="p-2 text-center" x-text="f.duration_ms ? (f.duration_ms/1000).toFixed(2) : '—'"></td>
+                          <td class="p-2 text-xs" x-text="new Date(f.created_at).toLocaleString('vi-VN')"></td>
+                          <td class="p-2 text-right whitespace-nowrap">
+                            <audio controls preload="none"
+                                   :src="'api/tenants/' + detail.id + '/media/' + f.id"
+                                   style="height:28px;width:200px;vertical-align:middle"></audio>
+                            <button x-show="canWrite()" class="ghostbtn text-red-600 ml-2" @click="deleteMediaFile(f)">Xoá</button>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <p class="text-xs text-slate-500 mt-2">File lưu trong thư mục FS đọc được trực tiếp:
+                    <code class="bg-slate-100 px-1 rounded">/var/lib/freeswitch/recordings/tenant_&lt;id&gt;/&lt;filename&gt;</code>.
+                    Trong form IVR, nhập tên file (cột trái) vào ô "Greeting file".</p>
                 </div>
 
                 <!-- LIMITS -->
@@ -910,10 +978,53 @@ function adminApp() {
     tenants: [], detail: null, extensions: [], dids: [], cdr: [],
     trunks: [], tpls: [], limits: null, newTplKind: 'did_forward',
     trunkForm: null, tplForm: null,
+    trunkStatus: [], trunkStatusAt: null, trunkStatusTimer: null,
+    media: {files: [], total_bytes: 0, quota_bytes: 0},
     webhook: {}, webhookLog: [], adminUsers: [], audit: [],
     dash: { range: '7', tenantID: '', data: null },
     chartCache: {},
     tenantForm: null, extForm: null, userForm: null,
+
+    // ----- TRUNK STATUS -----
+    async loadTrunkStatus() {
+      try {
+        this.trunkStatus = await api('api/tenants/' + this.detail.id + '/trunks/status');
+        this.trunkStatusAt = new Date();
+      } catch(e){}
+    },
+    trunkStatusOf(gw) {
+      if (!gw) return null;
+      return this.trunkStatus.find(s => s.gateway === gw);
+    },
+    badgeClass(s) {
+      const badge = (s && s.badge) || 'unknown';
+      return {
+        up: 'bg-green-100 text-green-800',
+        trying: 'bg-amber-100 text-amber-800',
+        down: 'bg-rose-100 text-rose-800',
+        unknown: 'bg-slate-100 text-slate-500',
+      }[badge];
+    },
+
+    // ----- MEDIA -----
+    async uploadMediaFile(file) {
+      if (!file) return;
+      const fd = new FormData(); fd.append('file', file);
+      try {
+        const r = await fetch('api/tenants/' + this.detail.id + '/media',
+          {method:'POST', body: fd, credentials:'include'});
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || r.statusText);
+        this.media = await api('api/tenants/' + this.detail.id + '/media');
+        alert('Upload xong: ' + data.filename + ' (' + data.duration_ms + ' ms, ' + data.sample_rate + ' Hz)');
+      } catch(e){ alert(e.message); }
+    },
+    async deleteMediaFile(f) {
+      if (!confirm('Xoá ' + f.filename + '?')) return;
+      try { await api('api/tenants/' + this.detail.id + '/media/' + f.id, {method:'DELETE'});
+        this.media = await api('api/tenants/' + this.detail.id + '/media');
+      } catch(e){ alert(e.message); }
+    },
 
     // ----- TRUNKS -----
     openTrunkForm(t) {
@@ -1057,7 +1168,13 @@ function adminApp() {
         this.dids = await api('api/tenants/' + id + '/dids');
       }
       if (tab==='dids') { this.dids = await api('api/tenants/' + id + '/dids'); }
-      if (tab==='trunks') { this.trunks = await api('api/tenants/' + id + '/trunks'); }
+      if (tab==='trunks') {
+        this.trunks = await api('api/tenants/' + id + '/trunks');
+        this.loadTrunkStatus();
+        clearInterval(this.trunkStatusTimer);
+        this.trunkStatusTimer = setInterval(() => this.loadTrunkStatus(), 15000);
+      } else { clearInterval(this.trunkStatusTimer); this.trunkStatusTimer = null; }
+      if (tab==='media') { this.media = await api('api/tenants/' + id + '/media'); }
       if (tab==='dialplan') {
         this.tpls = await api('api/tenants/' + id + '/dialplan');
         this.dids = await api('api/tenants/' + id + '/dids');

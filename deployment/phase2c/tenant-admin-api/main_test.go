@@ -259,3 +259,148 @@ func TestFirstNonZero(t *testing.T) {
 		t.Fail()
 	}
 }
+
+// ---------- Phase 2f: media validator ----------
+
+// Minimal valid WAV header builder for tests. fmt chunk with PCM mono 8kHz
+// 16-bit + a small data chunk.
+func makeWAV(ch, sr, bps int, samples int) []byte {
+	byteRate := sr * ch * bps / 8
+	blockAlign := ch * bps / 8
+	dataBytes := samples * blockAlign
+	buf := make([]byte, 0, 44+dataBytes)
+	le16 := func(v int) []byte { return []byte{byte(v), byte(v >> 8)} }
+	le32 := func(v int) []byte {
+		return []byte{byte(v), byte(v >> 8), byte(v >> 16), byte(v >> 24)}
+	}
+	buf = append(buf, []byte("RIFF")...)
+	buf = append(buf, le32(36+dataBytes)...)
+	buf = append(buf, []byte("WAVE")...)
+	buf = append(buf, []byte("fmt ")...)
+	buf = append(buf, le32(16)...)
+	buf = append(buf, le16(1)...)      // PCM
+	buf = append(buf, le16(ch)...)
+	buf = append(buf, le32(sr)...)
+	buf = append(buf, le32(byteRate)...)
+	buf = append(buf, le16(blockAlign)...)
+	buf = append(buf, le16(bps)...)
+	buf = append(buf, []byte("data")...)
+	buf = append(buf, le32(dataBytes)...)
+	for i := 0; i < dataBytes; i++ {
+		buf = append(buf, 0)
+	}
+	return buf
+}
+
+func TestValidateAudio_GoodWAV(t *testing.T) {
+	cases := []struct{ sr int }{{8000}, {16000}, {48000}}
+	for _, c := range cases {
+		info, err := validateAudioBytes(makeWAV(1, c.sr, 16, c.sr/4)) // ~250ms
+		if err != nil {
+			t.Fatalf("sr=%d expected ok: %v", c.sr, err)
+		}
+		if info.Kind != "wav" || info.SampleRate != c.sr || info.Channels != 1 || info.BitsPerSample != 16 {
+			t.Errorf("sr=%d got %+v", c.sr, info)
+		}
+	}
+}
+
+func TestValidateAudio_RejectsBadWAV(t *testing.T) {
+	bad := [][]byte{
+		[]byte("not a wav"),
+		makeWAV(2, 8000, 16, 100),  // stereo
+		makeWAV(1, 22050, 16, 100), // bad sample rate
+		makeWAV(1, 8000, 24, 100),  // 24-bit
+		[]byte{},
+	}
+	for i, b := range bad {
+		if _, err := validateAudioBytes(b); err == nil {
+			t.Errorf("case %d: expected rejection", i)
+		}
+	}
+}
+
+func TestValidateAudio_MP3(t *testing.T) {
+	// ID3 tag
+	mp3 := append([]byte("ID3\x04\x00\x00"), make([]byte, 100)...)
+	info, err := validateAudioBytes(mp3)
+	if err != nil || info.Kind != "mp3" {
+		t.Fatalf("id3: %v %+v", err, info)
+	}
+	// Frame sync — pad to >=12 bytes to clear the generic too-small guard.
+	syn := append([]byte{0xFF, 0xFB, 0x90, 0x00}, make([]byte, 16)...)
+	info, err = validateAudioBytes(syn)
+	if err != nil || info.Kind != "mp3" {
+		t.Fatalf("syn: %v %+v", err, info)
+	}
+}
+
+func TestSanitizeOriginal(t *testing.T) {
+	cases := map[string]string{
+		"hello.wav":       "hello.wav",
+		"../../etc/passwd":"passwd",
+		"/root/foo":       "foo",
+		"a\x00b":          "ab",
+	}
+	for in, want := range cases {
+		if got := sanitizeOriginal(in); got != want {
+			t.Errorf("sanitize(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
+// ---------- Phase 2f: ESL sofia-status parser ----------
+
+func TestParseSofiaStatus(t *testing.T) {
+	// Approximated fs_cli output (fields are tab-separated but our parser
+	// treats any whitespace as a column sep).
+	out := `
+                 Name	   Type	                                  Data	State
+======================================================================================
+                 external	profile	 sip:mod_sofia@43.240.117.122:15080	RUNNING (0)
+        external::t3_demo_trunk_1	gateway	 sip:demo@203.0.113.5:5060	TRYING (retry: 19s)
+        external::callbot	gateway	 sip:FreeSWITCH@103.69.97.113:5080	NOREG
+     external::oneconnect	gateway	 sip:oneconnect@125.212.225.105:33333	NOREG
+                 internal	profile	 sip:mod_sofia@43.240.117.122:15060	RUNNING (10)
+`
+	rows := parseSofiaStatus(out)
+	if len(rows) != 3 {
+		t.Fatalf("want 3 gateway rows, got %d: %+v", len(rows), rows)
+	}
+	wantGW := map[string]string{
+		"t3_demo_trunk_1": "external",
+		"callbot":         "external",
+		"oneconnect":      "external",
+	}
+	for _, r := range rows {
+		if wantGW[r.Gateway] != r.Profile {
+			t.Errorf("row %+v: want profile %q", r, wantGW[r.Gateway])
+		}
+	}
+}
+
+func TestStateToBadge(t *testing.T) {
+	cases := map[string]string{
+		"REGED":              "up",
+		"UP":                 "up",
+		"TRYING (retry 19s)": "trying",
+		"NOREG":              "down",
+		"FAIL":               "down",
+		"":                   "unknown",
+	}
+	for in, want := range cases {
+		if got := stateToBadge(in); got != want {
+			t.Errorf("badge(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
+func TestParseContentLength(t *testing.T) {
+	h := "Content-Type: api/response\nContent-Length: 42\n"
+	if parseContentLength(h) != 42 {
+		t.Fail()
+	}
+	if parseContentLength("Content-Type: foo\n") != 0 {
+		t.Fail()
+	}
+}

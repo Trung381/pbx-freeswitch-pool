@@ -586,7 +586,15 @@ func (s *server) handleTenantsItem(w http.ResponseWriter, r *http.Request) {
 	case "dashboard":
 		s.tenantDashboard(w, r, tenantID, false)
 	case "trunks":
+		// /trunks/status is a convenience subroute right under /trunks
+		// so the SPA doesn't need a separate base path.
+		if len(parts) > 2 && parts[2] == "status" {
+			s.tenantTrunkStatus(w, r, tenantID, se)
+			return
+		}
 		s.tenantTrunksCRUD(w, r, tenantID, se, parts[2:])
+	case "media":
+		s.handleMedia(w, r, tenantID, se, parts[2:])
 	case "dialplan":
 		s.handleTemplates(w, r, tenantID, se, parts[2:])
 	case "limits":
