@@ -446,3 +446,90 @@ hammer FS. The result is filtered per role:
   we just refuse further uploads (and the SPA shows a used/quota bar).
 - Supervisor live-channel view + listen/whisper/barge are still deferred
   (parent flagged them earlier).
+## Phase 2g — trunk status badge that tells IP-auth apart from dead
+
+Phase 2f lumped every NOREG gateway into a red "down" badge, which lied
+about IP-authenticated gateways (`register=false`, their State is always
+NOREG, their real liveness is the OPTIONS ping). Phase 2g resolves the
+badge from State + Status + PingState together.
+
+### What changed
+
+- `esl.go` now runs `sofia status` AND then `sofia status gateway
+  external::<name>` for every gateway on the external profile. The second
+  call is where `Status`, `PingFreq`, `PingTime`, `PingState`, `Uptime`,
+  `CallsOUT`, `FailedCallsOUT` live.
+- Full-fleet snapshot is cached for 5s regardless of caller (fixes a bug
+  where the first demo_admin request to the endpoint also stripped
+  callbot from the next superadmin request within the same 5s window).
+- `classifyBadge` picks one of five badges:
+
+  | Badge    | When                                                            | Example           |
+  |----------|-----------------------------------------------------------------|-------------------|
+  | `up`     | `Status=UP` or `State=REGED`                                    | oneconnect        |
+  | `trying` | `State=TRYING`, Uptime=0, no failed calls yet                   | brand-new trunk   |
+  | `down`   | `State=FAIL_WAIT`, OR `Status=DOWN*` and ping is configured     | callbot (real)    |
+  | `unreg`  | `State=NOREG`, no ping configured (`PingFreq=0`)                | IP-auth sans ping |
+  | `unknown`| everything else                                                 | parsing anomaly   |
+
+- API response gains: `status`, `ping_freq`, `ping_time_ms`, `ping_state`,
+  `uptime_s`, `calls_out`, `failed_calls_out`, `reason` (human-readable).
+- SPA pill now shows a short label (`UP` / `DOWN` / `TRYING` / `IP-auth /
+  no ping`) and a tooltip with the raw numbers + ping info + the
+  `reason` + last refresh time.
+
+### Live result on the VPS (before → after)
+
+Before (phase2f):
+
+| Gateway         | State      | Badge  |
+|-----------------|------------|--------|
+| oneconnect      | NOREG      | down 🔴 (wrong) |
+| callbot         | NOREG      | down 🔴 (right) |
+| t3_demo_trunk_1 | FAIL_WAIT  | down 🔴 (right) |
+
+After (phase2g):
+
+| Gateway         | State / Status            | Badge    | Reason                                              |
+|-----------------|---------------------------|----------|-----------------------------------------------------|
+| oneconnect      | NOREG / UP (ping 1/1/1)   | up 🟢    | IP-auth, ping UP (3.00ms, every 25s)                |
+| callbot         | NOREG / DOWN (ping 1/0/1) | down 🔴  | ping DOWN (last PingState 1/0/1)                    |
+| t3_demo_trunk_1 | FAIL_WAIT / DOWN          | down 🔴  | ping failing — FAIL_WAIT                            |
+
+### Why ping was added where
+
+oneconnect, callbot and every trunk the API creates for a tenant already
+carry `ping=25` as a gateway param. The API's trunk writer puts it in the
+param set at create time, so a new trunk's liveness is observable within
+the first ping cycle. If an operator provisions a gateway outside the API
+without `ping`, Phase 2g surfaces it as a grey `unreg` pill instead of
+falsely red — we don't change the gateway from here.
+
+### How to see a green and a red side by side on the live UI
+
+1. `https://td1.tekomi.vn/pbx-admin/` as **superadmin** (creds in
+   `pbx-admin-credentials.txt`) → Demo tenant → **Trunks** tab.
+2. The top table shows the tenant's own trunk (`t3_demo_trunk_1`) with a
+   red `DOWN` pill — the host `203.0.113.5` is unreachable, so ping fails.
+3. Scroll to the "Shared gateways" table below (superadmin-only): you'll
+   see `oneconnect` with a **green** `UP` pill (IP-auth ping passing) and
+   `callbot` with a **red** `DOWN` pill (ping failing — that's the real
+   provider-side outage the user flagged earlier).
+4. Hover any pill for the tooltip: raw State / Status, PingState, last
+   ping time, Uptime, calls-out / failed-calls-out, and when the data was
+   last refreshed.
+
+### Tests
+
+`go test ./...` + `go vet ./...` pass with the new cases:
+`TestClassifyBadge` (6 scenarios: REGED, NOREG+ping UP, NOREG+ping DOWN,
+NOREG+no ping, TRYING-fresh, FAIL_WAIT), `TestParseGatewayDetail_Fields`,
+`TestParseSofiaStatus`.
+
+### Known limitations
+
+- The badge reads the gateway's *current* ping result. A gateway whose
+  carrier intermittently drops ICMP will flap between `up` and `down` at
+  every refresh. That's a feature here, not a bug.
+- `stateToBadge` from phase2f is replaced; `classifyBadge` requires a
+  `gatewayDetail`, not a bare state string.

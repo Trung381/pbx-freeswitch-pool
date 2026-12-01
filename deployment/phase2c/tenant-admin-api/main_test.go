@@ -352,8 +352,6 @@ func TestSanitizeOriginal(t *testing.T) {
 // ---------- Phase 2f: ESL sofia-status parser ----------
 
 func TestParseSofiaStatus(t *testing.T) {
-	// Approximated fs_cli output (fields are tab-separated but our parser
-	// treats any whitespace as a column sep).
 	out := `
                  Name	   Type	                                  Data	State
 ======================================================================================
@@ -379,19 +377,117 @@ func TestParseSofiaStatus(t *testing.T) {
 	}
 }
 
-func TestStateToBadge(t *testing.T) {
-	cases := map[string]string{
-		"REGED":              "up",
-		"UP":                 "up",
-		"TRYING (retry 19s)": "trying",
-		"NOREG":              "down",
-		"FAIL":               "down",
-		"":                   "unknown",
+// Real captures from the VPS, abbreviated.
+const gwOneConnect = `=============================================================
+Name    	oneconnect
+Profile 	external
+Scheme  	Digest
+State   	NOREG
+Status  	UP
+PingFreq	25
+PingTime	3.40
+PingState	1/1/1
+Uptime  	347199s
+CallsIN 	0
+CallsOUT	11
+FailedCallsIN	0
+FailedCallsOUT	6
+=============================================================`
+
+const gwCallbot = `Name	callbot
+Profile	external
+State	NOREG
+Status	DOWN (ping)
+PingFreq	25
+PingTime	0.00
+PingState	1/0/1
+Uptime	0s
+CallsOUT	0
+FailedCallsOUT	2`
+
+const gwTrying = `Name	t3_demo_trunk_1
+Profile	external
+State	TRYING
+Status	DOWN
+PingFreq	25
+PingTime	0.00
+PingState	1/0/1
+Uptime	0s
+CallsOUT	0
+FailedCallsOUT	0`
+
+const gwReged = `Name	acme_real
+Profile	external
+State	REGED
+Status	UP
+PingFreq	0
+PingTime	0.00
+Uptime	120s`
+
+const gwFailWait = `Name	gone
+Profile	external
+State	FAIL_WAIT (retry: 15s)
+Status	DOWN
+PingFreq	25
+PingTime	0.00
+PingState	1/0/1
+Uptime	0s`
+
+const gwIPAuthNoPing = `Name	legacy_ipauth
+Profile	external
+State	NOREG
+Status	DOWN
+PingFreq	0
+PingTime	0.00
+Uptime	0s`
+
+// Classify cases: (text, expectedBadge, substring of reason)
+func TestClassifyBadge(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"oneconnect NOREG+pingUP", gwOneConnect, "up"},
+		{"callbot NOREG+pingDOWN", gwCallbot, "down"},
+		{"demo_trunk TRYING fresh", gwTrying, "trying"},
+		{"acme REGED", gwReged, "up"},
+		{"FAIL_WAIT", gwFailWait, "down"},
+		{"IP-auth without ping", gwIPAuthNoPing, "unreg"},
 	}
-	for in, want := range cases {
-		if got := stateToBadge(in); got != want {
-			t.Errorf("badge(%q)=%q want %q", in, got, want)
-		}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := parseGatewayDetail(c.raw)
+			if d == nil {
+				t.Fatalf("parse returned nil")
+			}
+			got := classifyBadge(d)
+			if got.Badge != c.want {
+				t.Errorf("badge = %q (%s) want %q", got.Badge, got.Reason, c.want)
+			}
+			if got.Reason == "" {
+				t.Errorf("reason empty")
+			}
+		})
+	}
+}
+
+func TestParseGatewayDetail_Fields(t *testing.T) {
+	d := parseGatewayDetail(gwOneConnect)
+	if d.Name != "oneconnect" || d.State != "NOREG" || d.Status != "UP" {
+		t.Errorf("name/state/status: %+v", d)
+	}
+	if d.PingFreq != 25 || !d.HasPing {
+		t.Errorf("ping: %+v", d)
+	}
+	if d.PingTimeMS < 3 || d.PingTimeMS > 4 {
+		t.Errorf("ping_time: %v", d.PingTimeMS)
+	}
+	if d.UptimeSec != 347199 {
+		t.Errorf("uptime: %v", d.UptimeSec)
+	}
+	if d.CallsOut != 11 || d.FailedCallsOut != 6 {
+		t.Errorf("calls: %+v", d)
 	}
 }
 

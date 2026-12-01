@@ -2,20 +2,23 @@ package main
 
 // Minimal read-only ESL (FreeSWITCH event socket) client.
 //
-// We open a TCP connection to freeswitch-host:8021, authenticate, send
-// `api sofia status`, read the reply, and close. The server ONLY exposes
-// read-only `api sofia status …` commands to the outside, so this file
-// deliberately has no bgapi, no sendevent, and no subscribe path — any of
-// those would be a privilege boundary we would then need to police.
+// Scope: open TCP to freeswitch-host:8021, authenticate with ClueCon, run
+// `api sofia status` and `api sofia status gateway external::<name>` for
+// each gateway the caller is allowed to see, close. Only read-only
+// commands cross the wire; no bgapi / no sendevent / no subscribe.
+//
+// Why two commands: `sofia status` alone returns State but NOT Status/Ping.
+// For an IP-authenticated gateway (register=false) the State is always
+// NOREG — that is not "down", it is "we don't register, we're IP-auth".
+// The real liveness signal on those gateways is OPTIONS ping, which only
+// shows up in `sofia status gateway <name>` as the Status / PingState /
+// PingTime fields. So the badge is computed from both outputs together,
+// and the UI tooltip shows the raw numbers so an operator can tell.
 //
 // Trunk status endpoint:
-//   GET /api/tenants/:id/trunks/status  (tenant_admin+ sees own tenant's
-//                                       trunks + shared gateways allowed
-//                                       for that tenant; superadmin sees
-//                                       every gateway).
-//
-// Output is one JSON record per gateway with the fields the SPA renders:
-//   gateway, profile, state, status, ping, uptime (raw text passthrough).
+//   GET /api/tenants/:id/trunks/status
+// Output: one record per allowed gateway with the badge + the fields the
+// SPA renders in its tooltip.
 
 import (
 	"bufio"
@@ -24,7 +27,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,8 +45,8 @@ func newESL() *eslClient {
 	}
 }
 
-// api runs a single `api …` command and returns the body FreeSWITCH
-// writes after Content-Type: api/response.
+// api runs a single `api …` command and returns the body after the
+// `api/response` header. Caller keeps the connection for one command.
 func (c *eslClient) api(cmd string) (string, error) {
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(c.host, c.port), 3*time.Second)
 	if err != nil {
@@ -53,14 +56,12 @@ func (c *eslClient) api(cmd string) (string, error) {
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	br := bufio.NewReader(conn)
 
-	// Expect: Content-Type: auth/request
 	if _, err := readUntilBlank(br); err != nil {
 		return "", err
 	}
 	if _, err := fmt.Fprintf(conn, "auth %s\n\n", c.password); err != nil {
 		return "", err
 	}
-	// Expect: Reply-Text: +OK accepted
 	hdr, err := readUntilBlank(br)
 	if err != nil {
 		return "", err
@@ -71,7 +72,6 @@ func (c *eslClient) api(cmd string) (string, error) {
 	if _, err := fmt.Fprintf(conn, "api %s\n\n", cmd); err != nil {
 		return "", err
 	}
-	// Expect: Content-Type: api/response, Content-Length: N, blank line, N bytes body.
 	hdr, err = readUntilBlank(br)
 	if err != nil {
 		return "", err
@@ -112,37 +112,24 @@ func parseContentLength(header string) int {
 	return 0
 }
 
-// ---- parsing `sofia status` output ----
-//
-//                Name	   Type	                                  Data	State
-//    =======================================================================
-//                external profile	 sip:mod_sofia@43.240...:15080	RUNNING (0)
-//        external::callbot gateway	 sip:FreeSWITCH@103.69.97.113	NOREG
-//     external::oneconnect gateway	 sip:oneconnect@125.212.225	NOREG
-//                internal profile	 sip:mod_sofia@43.240...:15060	RUNNING (10)
+// ---- gateway list parsing from `sofia status` -----------------------------
 
-type gatewayStatus struct {
-	Gateway string `json:"gateway"`
-	Profile string `json:"profile"`
-	Data    string `json:"data"`
-	State   string `json:"state"`
+type gatewayRow struct {
+	Gateway string
+	Profile string
+	Data    string
+	State   string // the one and only field this first pass gives us
 }
 
-func parseSofiaStatus(out string) []gatewayStatus {
-	rows := []gatewayStatus{}
+func parseSofiaStatus(out string) []gatewayRow {
+	rows := []gatewayRow{}
 	for _, l := range strings.Split(out, "\n") {
 		l = strings.TrimSpace(l)
 		if l == "" || strings.HasPrefix(l, "=") || strings.HasPrefix(l, "-") {
 			continue
 		}
-		// Expect columns: Name<tabs>Type<tabs>Data<tabs>State
-		// But the output is actually space-padded with tabs mixed in; split
-		// on any whitespace and keep track of fields.
 		fields := strings.Fields(l)
-		if len(fields) < 4 {
-			continue
-		}
-		if fields[1] != "gateway" {
+		if len(fields) < 4 || fields[1] != "gateway" {
 			continue
 		}
 		gw := fields[0]
@@ -151,84 +138,223 @@ func parseSofiaStatus(out string) []gatewayStatus {
 			prof = gw[:i]
 			gw = gw[i+2:]
 		}
-		data := fields[2]
-		state := strings.Join(fields[3:], " ")
-		rows = append(rows, gatewayStatus{Gateway: gw, Profile: prof, Data: data, State: state})
+		rows = append(rows, gatewayRow{
+			Gateway: gw, Profile: prof,
+			Data: fields[2], State: strings.Join(fields[3:], " "),
+		})
 	}
 	return rows
 }
 
-// Tag rows the SPA will use for color.
-func stateToBadge(state string) string {
-	s := strings.ToUpper(state)
+// ---- detail parsing from `sofia status gateway external::<name>` ---------
+
+// gatewayDetail is a strict subset of the fields sofia prints — the ones
+// that drive the badge.
+type gatewayDetail struct {
+	Name          string
+	Profile       string
+	State         string // REGED, NOREG, TRYING, FAIL_WAIT, ...
+	Status        string // UP, DOWN, "" if not present
+	HasPing       bool   // true if PingFreq > 0
+	PingFreq      int
+	PingTimeMS    float64
+	PingState     string // raw "x/y/z"
+	UptimeSec     int64
+	CallsIn       int64
+	CallsOut      int64
+	FailedCallsIn int64
+	FailedCallsOut int64
+	Register      bool   // password != "no" — a weak proxy; Register is a param name, not in status
+	Raw           map[string]string
+}
+
+func parseGatewayDetail(out string) *gatewayDetail {
+	d := &gatewayDetail{Raw: map[string]string{}}
+	for _, l := range strings.Split(out, "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "=") {
+			continue
+		}
+		// Lines look like  "Name\t\tt3_demo_trunk_1" or "PingTime\t3.40".
+		idx := strings.IndexAny(l, "\t ")
+		if idx < 0 {
+			continue
+		}
+		key := strings.TrimSpace(l[:idx])
+		val := strings.TrimSpace(l[idx:])
+		d.Raw[key] = val
+		switch key {
+		case "Name":
+			d.Name = val
+		case "Profile":
+			d.Profile = val
+		case "State":
+			d.State = val
+		case "Status":
+			d.Status = val
+		case "PingFreq":
+			n, _ := strconv.Atoi(val)
+			d.PingFreq = n
+			if n > 0 {
+				d.HasPing = true
+			}
+		case "PingTime":
+			f, _ := strconv.ParseFloat(val, 64)
+			d.PingTimeMS = f
+		case "PingState":
+			d.PingState = val
+		case "Uptime":
+			// "347199s"
+			if strings.HasSuffix(val, "s") {
+				n, _ := strconv.ParseInt(val[:len(val)-1], 10, 64)
+				d.UptimeSec = n
+			}
+		case "CallsIN":
+			d.CallsIn, _ = strconv.ParseInt(val, 10, 64)
+		case "CallsOUT":
+			d.CallsOut, _ = strconv.ParseInt(val, 10, 64)
+		case "FailedCallsIN":
+			d.FailedCallsIn, _ = strconv.ParseInt(val, 10, 64)
+		case "FailedCallsOUT":
+			d.FailedCallsOut, _ = strconv.ParseInt(val, 10, 64)
+		}
+	}
+	if d.Name == "" && d.State == "" {
+		return nil
+	}
+	return d
+}
+
+// ---- badge computation ---------------------------------------------------
+//
+// Precedence:
+//   up      — Status=UP or State=REGED           (truly healthy)
+//   trying  — State=TRYING + no failed calls yet (transient initial)
+//   down    — Status=DOWN with ping configured   (ping fails, real fail)
+//   down    — State=FAIL_WAIT                    (last ping failed, retrying later)
+//   unreg   — State=NOREG + no ping configured   (IP-auth, no liveness probe)
+//   unknown — everything else
+type badgeResult struct {
+	Badge  string
+	Reason string
+}
+
+func classifyBadge(d *gatewayDetail) badgeResult {
+	s := strings.ToUpper(strings.TrimSpace(d.State))
+	st := strings.ToUpper(strings.TrimSpace(d.Status))
 	switch {
-	case strings.HasPrefix(s, "REGED"), strings.HasPrefix(s, "UP"):
-		return "up"
+	case st == "UP" || strings.HasPrefix(s, "REGED"):
+		why := "registered"
+		if st == "UP" && !strings.HasPrefix(s, "REGED") {
+			why = fmt.Sprintf("IP-auth, ping UP (%.2fms, every %ds)", d.PingTimeMS, d.PingFreq)
+		}
+		return badgeResult{Badge: "up", Reason: why}
+	case strings.HasPrefix(s, "FAIL"):
+		return badgeResult{Badge: "down", Reason: "ping failing — " + d.State}
 	case strings.HasPrefix(s, "TRYING"):
-		return "trying"
-	case strings.HasPrefix(s, "NOREG"), strings.HasPrefix(s, "FAIL"), strings.HasPrefix(s, "DOWN"):
-		return "down"
+		// A fresh gateway that hasn't completed its first ping yet.
+		if d.FailedCallsOut == 0 && d.UptimeSec == 0 {
+			return badgeResult{Badge: "trying", Reason: "first ping pending"}
+		}
+		return badgeResult{Badge: "down", Reason: "stuck in TRYING with failed calls"}
+	case strings.HasPrefix(st, "DOWN") && d.HasPing:
+		return badgeResult{Badge: "down", Reason: fmt.Sprintf(
+			"ping DOWN (last PingState %s)", d.PingState)}
+	case strings.HasPrefix(s, "NOREG") && !d.HasPing:
+		return badgeResult{Badge: "unreg",
+			Reason: "IP-auth, no OPTIONS ping configured — liveness unknown"}
 	}
-	return "unknown"
+	return badgeResult{Badge: "unknown", Reason: fmt.Sprintf("state %q status %q", d.State, d.Status)}
 }
 
-// ---- cache (rate-limit how often we hit FS) ----
+// ---- cache ---------------------------------------------------------------
 
-type statusCache struct {
-	mu    sync.Mutex
-	at    time.Time
-	rows  []gatewayStatus
-	stale time.Duration
+type statusCacheEntry struct {
+	details map[string]*gatewayDetail
+	at      time.Time
 }
 
-var trunkStatusCache = &statusCache{stale: 5 * time.Second}
+var (
+	cacheMu    sync.Mutex
+	cacheEntry statusCacheEntry
+	cacheTTL   = 5 * time.Second
+)
 
-func (c *statusCache) load(fetch func() ([]gatewayStatus, error)) ([]gatewayStatus, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if time.Since(c.at) < c.stale && c.rows != nil {
-		return c.rows, nil
+// snapshotGateways returns a name -> detail map for EVERY gateway on the
+// `external` profile, fetched from FS at most once per cacheTTL. Response-
+// level role filtering happens in the handler, not here; caching the full
+// set keeps the cache sound across callers with different allow-lists.
+func snapshotGateways() (map[string]*gatewayDetail, error) {
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	if time.Since(cacheEntry.at) < cacheTTL && cacheEntry.details != nil {
+		return cacheEntry.details, nil
 	}
-	rows, err := fetch()
+	esl := newESL()
+	listOut, err := esl.api("sofia status")
 	if err != nil {
 		return nil, err
 	}
-	c.rows = rows
-	c.at = time.Now()
-	return rows, nil
+	rows := parseSofiaStatus(listOut)
+	out := map[string]*gatewayDetail{}
+	for _, r := range rows {
+		detailOut, err := esl.api("sofia status gateway " + r.Profile + "::" + r.Gateway)
+		if err != nil {
+			out[r.Gateway] = &gatewayDetail{
+				Name: r.Gateway, Profile: r.Profile, State: r.State,
+			}
+			continue
+		}
+		d := parseGatewayDetail(detailOut)
+		if d != nil {
+			if d.Name == "" {
+				d.Name = r.Gateway
+			}
+			if d.Profile == "" {
+				d.Profile = r.Profile
+			}
+			out[r.Gateway] = d
+		}
+	}
+	cacheEntry = statusCacheEntry{details: out, at: time.Now()}
+	return out, nil
 }
 
-// ---- HTTP handler ----
+// ---- HTTP handler --------------------------------------------------------
 
-// GET /api/tenants/:id/trunks/status
 func (s *server) tenantTrunkStatus(w http.ResponseWriter, r *http.Request, tenantID int, se *session) {
-	// Resolve the gateway names we are allowed to report for this caller.
 	allowed, err := s.allowedGatewaysForTenant(r, tenantID, se)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	rows, err := trunkStatusCache.load(func() ([]gatewayStatus, error) {
-		esl := newESL()
-		out, err := esl.api("sofia status")
-		if err != nil {
-			return nil, err
-		}
-		return parseSofiaStatus(out), nil
-	})
+	rows, err := snapshotGateways()
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "esl: "+err.Error())
 		return
 	}
 	out := []map[string]any{}
-	for _, row := range rows {
-		if _, ok := allowed[row.Gateway]; !ok && se.Role != "superadmin" {
-			continue
+	for name, d := range rows {
+		// Extra belt-and-braces role filter on the way out.
+		if se.Role != "superadmin" {
+			if _, ok := allowed[name]; !ok {
+				continue
+			}
 		}
+		b := classifyBadge(d)
 		out = append(out, map[string]any{
-			"gateway": row.Gateway, "profile": row.Profile,
-			"data": row.Data, "state": row.State,
-			"badge": stateToBadge(row.State),
+			"gateway":          name,
+			"profile":          d.Profile,
+			"state":            d.State,
+			"status":           d.Status,
+			"ping_freq":        d.PingFreq,
+			"ping_time_ms":     d.PingTimeMS,
+			"ping_state":       d.PingState,
+			"uptime_s":         d.UptimeSec,
+			"calls_out":        d.CallsOut,
+			"failed_calls_out": d.FailedCallsOut,
+			"badge":            b.Badge,
+			"reason":           b.Reason,
 		})
 	}
 	writeJSON(w, 200, out)
@@ -236,7 +362,6 @@ func (s *server) tenantTrunkStatus(w http.ResponseWriter, r *http.Request, tenan
 
 func (s *server) allowedGatewaysForTenant(r *http.Request, tenantID int, se *session) (map[string]struct{}, error) {
 	allowed := map[string]struct{}{}
-	// Own trunks.
 	rows, err := s.db.Query(r.Context(),
 		`SELECT gateway_name FROM tenant_trunks WHERE tenant_id = $1 AND gateway_name IS NOT NULL`,
 		tenantID)
@@ -250,16 +375,11 @@ func (s *server) allowedGatewaysForTenant(r *http.Request, tenantID int, se *ses
 			allowed[g] = struct{}{}
 		}
 	}
-	// Shared gateways allowed for this tenant.
 	var shared []string
 	_ = s.db.QueryRow(r.Context(),
-		`SELECT allowed_shared_gateways FROM tenants WHERE id = $1`,
-		tenantID).Scan(&shared)
+		`SELECT allowed_shared_gateways FROM tenants WHERE id = $1`, tenantID).Scan(&shared)
 	for _, g := range shared {
 		allowed[g] = struct{}{}
 	}
 	return allowed, nil
 }
-
-// Keep os import live even if a future edit drops the file-system uses.
-var _ = os.Getenv

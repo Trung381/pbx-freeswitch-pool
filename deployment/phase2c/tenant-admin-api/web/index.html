@@ -400,7 +400,8 @@
                           <td class="p-2 text-center" x-text="t.enabled?'✓':'✗'"></td>
                           <td class="p-2 text-center">
                             <span class="pill" :class="badgeClass(trunkStatusOf(t.gateway_name))"
-                                  x-text="(trunkStatusOf(t.gateway_name)||{}).state || '—'"></span>
+                                  :title="trunkTooltip(trunkStatusOf(t.gateway_name))"
+                                  x-text="trunkBadgeLabel(trunkStatusOf(t.gateway_name))"></span>
                           </td>
                           <td class="p-2 text-right space-x-1">
                             <button x-show="canWrite()" class="ghostbtn" @click="openTrunkForm(t)">Sửa</button>
@@ -419,9 +420,10 @@
                         <tbody>
                           <template x-for="g in trunkStatus.filter(s => !trunks.find(t => t.gateway_name === s.gateway))">
                             <tr class="border-t"><td class="p-2 font-mono" x-text="g.gateway"></td>
-                              <td class="p-2 font-mono" x-text="g.data"></td>
+                              <td class="p-2 font-mono" x-text="'state=' + g.state + ' / status=' + g.status"></td>
                               <td class="p-2 text-center">
-                                <span class="pill" :class="badgeClass(g)" x-text="g.state"></span>
+                                <span class="pill" :class="badgeClass(g)" :title="trunkTooltip(g)"
+                                      x-text="trunkBadgeLabel(g)"></span>
                               </td></tr>
                           </template>
                         </tbody>
@@ -999,11 +1001,30 @@ function adminApp() {
     badgeClass(s) {
       const badge = (s && s.badge) || 'unknown';
       return {
-        up: 'bg-green-100 text-green-800',
-        trying: 'bg-amber-100 text-amber-800',
-        down: 'bg-rose-100 text-rose-800',
+        up:      'bg-green-100 text-green-800',
+        trying:  'bg-amber-100 text-amber-800',
+        down:    'bg-rose-100 text-rose-800',
+        unreg:   'bg-slate-200 text-slate-600',
         unknown: 'bg-slate-100 text-slate-500',
       }[badge];
+    },
+    trunkBadgeLabel(s) {
+      if (!s) return '—';
+      return ({
+        up:'UP', trying:'TRYING', down:'DOWN',
+        unreg:'IP-auth / no ping', unknown: s.state || '?',
+      })[s.badge] || s.badge;
+    },
+    trunkTooltip(s) {
+      if (!s) return 'Chưa có dữ liệu trạng thái.';
+      const lines = [
+        'State: ' + (s.state||'?') + '  Status: ' + (s.status||'?'),
+        s.reason,
+      ];
+      if (s.ping_freq) lines.push('Ping mỗi ' + s.ping_freq + 's, lần gần nhất ' + s.ping_time_ms + 'ms, PingState ' + (s.ping_state||'?'));
+      if (s.uptime_s) lines.push('Uptime ' + s.uptime_s + 's, calls out ' + (s.calls_out||0) + ', failed ' + (s.failed_calls_out||0));
+      if (this.trunkStatusAt) lines.push('Cập nhật ' + this.trunkStatusAt.toLocaleTimeString('vi-VN'));
+      return lines.join('\n');
     },
 
     // ----- MEDIA -----
