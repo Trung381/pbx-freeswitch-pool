@@ -73,18 +73,42 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	// Static UI
+	// Static UI. The SPA has two routes (admin at / and end-user at /portal/)
+	// that both load the same index.html; the client-side bootstrap script
+	// looks at window.location to decide which app to render. Serving the
+	// same file under both URLs is the simplest thing that works and does
+	// not require a second embed.
 	sub, _ := fs.Sub(webFS, "web")
-	mux.Handle("/", http.FileServer(http.FS(sub)))
+	fileSrv := http.FileServer(http.FS(sub))
+	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/portal" || r.URL.Path == "/portal/" {
+			r.URL.Path = "/"
+		}
+		fileSrv.ServeHTTP(w, r)
+	}))
 	// JSON API
 	mux.HandleFunc("/api/healthz", s.handleHealth)
 	mux.HandleFunc("/api/login", s.handleLogin)
 	mux.HandleFunc("/api/logout", s.needAuth(s.handleLogout))
 	mux.HandleFunc("/api/me", s.needAuth(s.handleMe))
+	mux.HandleFunc("/api/me/password", s.needAuth(s.handleChangeOwnPassword))
 	mux.HandleFunc("/api/tenants", s.needAuth(s.handleTenants))
 	mux.HandleFunc("/api/tenants/", s.needAuth(s.handleTenantsItem))
 	mux.HandleFunc("/api/users", s.needAuth(s.handleUsers))
+	mux.HandleFunc("/api/admin-users", s.needAuth(s.handleAdminUsers))
+	mux.HandleFunc("/api/admin-users/", s.needAuth(s.handleAdminUserItem))
+	mux.HandleFunc("/api/audit", s.needAuth(s.handleAuditList))
 	mux.HandleFunc("/api/dids", s.needAuth(s.handleDIDs))
+	mux.HandleFunc("/api/dashboard", s.needAuth(s.handleGlobalDashboard))
+	// --- End-user portal ---
+	mux.HandleFunc("/api/portal/login", s.handlePortalLogin)
+	mux.HandleFunc("/api/portal/logout", s.needPortalAuth(s.handlePortalLogout))
+	mux.HandleFunc("/api/portal/me", s.needPortalAuth(s.handlePortalMe))
+	mux.HandleFunc("/api/portal/cdr", s.needPortalAuth(s.handlePortalCDR))
+	mux.HandleFunc("/api/portal/password", s.needPortalAuth(s.handlePortalChangePassword))
+	mux.HandleFunc("/api/portal/state", s.needPortalAuth(s.handlePortalState))
+	mux.HandleFunc("/api/portal/directory", s.needPortalAuth(s.handlePortalDirectory))
+	mux.HandleFunc("/api/portal/dids", s.needPortalAuth(s.handlePortalDIDs))
 
 	addr := envDefault("LISTEN_ADDR", ":8088")
 	log.Printf("tenant-admin-api listening on %s (dev=%v)", addr, s.devMode)
@@ -250,27 +274,50 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		username string
 		enabled  bool
 	)
+	var lockedUntil *time.Time
 	err := s.db.QueryRow(ctx, `
-		SELECT id, tenant_id, role, password_hash, username, enabled
+		SELECT id, tenant_id, role, password_hash, username, enabled, locked_until
 		FROM tenant_users WHERE lower(username) = lower($1)
-	`, in.Username).Scan(&uid, &tid, &role, &hash, &username, &enabled)
+	`, in.Username).Scan(&uid, &tid, &role, &hash, &username, &enabled, &lockedUntil)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			// Same error either way so an attacker can't tell if the user exists.
+			s.writeAudit(ctx, auditEntry{
+				Action: "login.unknown_user", RemoteAddr: r.RemoteAddr,
+				Detail: map[string]any{"username": in.Username},
+			})
 			writeErr(w, http.StatusUnauthorized, "bad credentials")
 			return
 		}
 		writeErr(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	// 'user' (portal-shadow) rows must not reach the admin login path.
+	if role == "user" {
+		writeErr(w, http.StatusUnauthorized, "bad credentials")
+		return
+	}
 	if !enabled {
 		writeErr(w, http.StatusForbidden, "account disabled")
 		return
 	}
+	if lockedUntil != nil && lockedUntil.After(time.Now()) {
+		s.writeAudit(ctx, auditEntry{
+			ActorUserID: &uid, ActorName: username, ActorRole: role, TenantID: tid,
+			Action: "login.locked", RemoteAddr: r.RemoteAddr,
+		})
+		writeErr(w, http.StatusTooManyRequests, "account locked")
+		return
+	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)); err != nil {
+		s.recordLoginFailure(ctx, uid)
+		s.writeAudit(ctx, auditEntry{
+			ActorUserID: &uid, ActorName: username, ActorRole: role, TenantID: tid,
+			Action: "login.fail", RemoteAddr: r.RemoteAddr,
+		})
 		writeErr(w, http.StatusUnauthorized, "bad credentials")
 		return
 	}
+	s.clearLoginFailure(ctx, uid)
 	// For a tenant_admin, double-check the parent tenant is still active.
 	if tid != nil {
 		var status string
@@ -295,6 +342,10 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = s.db.Exec(ctx, `UPDATE tenant_users SET last_login_at = now() WHERE id = $1`, uid)
+	s.writeAudit(ctx, auditEntry{
+		ActorUserID: &uid, ActorName: username, ActorRole: role, TenantID: tid,
+		Action: "login.success", RemoteAddr: r.RemoteAddr,
+	})
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -433,6 +484,7 @@ const tenantListQuery = `
 type tenantCreateReq struct {
 	Slug               string   `json:"slug"`
 	Name               string   `json:"name"`
+	Status             string   `json:"status"`
 	PlanMinutesQuota   int      `json:"plan_minutes_quota"`
 	PlanCallsMax       int      `json:"plan_calls_max"`
 	PlanExtensionsMax  int      `json:"plan_extensions_max"`
@@ -506,11 +558,30 @@ func (s *server) handleTenantsItem(w http.ResponseWriter, r *http.Request) {
 	case "cdr":
 		s.tenantCDR(w, r, tenantID)
 	case "extensions":
-		s.tenantExtensions(w, r, tenantID)
+		s.tenantExtensionsCRUD(w, r, tenantID, se, parts[2:])
 	case "dids":
+		if len(parts) > 2 {
+			didID, err := strconv.Atoi(parts[2])
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "bad did id")
+				return
+			}
+			if len(parts) > 3 && parts[3] == "assign" {
+				if !roleAllowsWrite(se.Role) {
+					writeErr(w, http.StatusForbidden, "forbidden")
+					return
+				}
+				s.assignDIDInbound(w, r, se, tenantID, didID)
+				return
+			}
+			writeErr(w, http.StatusNotFound, "unknown did subresource")
+			return
+		}
 		s.tenantDIDs(w, r, tenantID, se)
 	case "usage":
 		s.tenantUsage(w, r, tenantID)
+	case "dashboard":
+		s.tenantDashboard(w, r, tenantID, false)
 	case "webhook":
 		if len(parts) > 2 && parts[2] == "test" {
 			s.tenantWebhookTest(w, r, tenantID)
@@ -553,15 +624,18 @@ func (s *server) tenantItem(w http.ResponseWriter, r *http.Request, id int, se *
 			return
 		}
 		_, err := s.db.Exec(ctx, `
-			UPDATE tenants SET name = $2,
+			UPDATE tenants SET name = COALESCE(NULLIF($2,''), name),
+			  status = COALESCE(NULLIF($7,''), status),
 			  plan_minutes_quota = $3, plan_calls_max = $4,
 			  plan_extensions_max = $5, concurrent_max = $6
 			WHERE id = $1
-		`, id, in.Name, in.PlanMinutesQuota, in.PlanCallsMax, in.PlanExtensionsMax, in.ConcurrentMax)
+		`, id, in.Name, in.PlanMinutesQuota, in.PlanCallsMax, in.PlanExtensionsMax, in.ConcurrentMax, in.Status)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		s.auditFromSession(r, se, "tenant.update", "tenant", strconv.Itoa(id),
+			map[string]any{"status": in.Status})
 		writeJSON(w, 200, map[string]string{"ok": "1"})
 	case http.MethodDelete:
 		if se.Role != "superadmin" {
@@ -1046,6 +1120,9 @@ func (s *server) usageRoller(ctx context.Context) {
 				if _, err := s.db.Exec(ctx, `SELECT tenant_usage_rollup($1, $2)`, id, today); err != nil {
 					log.Printf("usage rollup tenant=%d: %v", id, err)
 				}
+				if _, err := s.db.Exec(ctx, `SELECT tenant_usage_hangup_rollup($1, $2)`, id, today); err != nil {
+					log.Printf("hangup rollup tenant=%d: %v", id, err)
+				}
 			}
 		}
 		roll()
@@ -1093,3 +1170,13 @@ func (s *server) ensureBootstrapAdmin(ctx context.Context) error {
 // Keep the compiler from stripping these if we ever remove the last call.
 var _ = hex.EncodeToString
 var _ = fmt.Sprintf
+
+// Global (superadmin-only) dashboard.
+func (s *server) handleGlobalDashboard(w http.ResponseWriter, r *http.Request) {
+	se := sessionFromCtx(r)
+	if se.Role != "superadmin" {
+		writeErr(w, http.StatusForbidden, "superadmin only")
+		return
+	}
+	s.tenantDashboard(w, r, 0, true)
+}

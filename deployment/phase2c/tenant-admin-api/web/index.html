@@ -6,458 +6,1015 @@
 <title>Tenant Admin — Tekomi PBX</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.3/chart.umd.min.js"></script>
 <style>
   body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
-  .pill { @apply inline-block px-2 py-0.5 rounded-full text-xs font-medium; }
+  .pill { display:inline-block; padding:2px 8px; border-radius:9999px; font-size:11px; font-weight:500; }
+  .kpi { background:#fff; border-radius:8px; padding:14px 16px; box-shadow:0 1px 2px rgba(0,0,0,.05); }
+  .kpi-label { font-size:11px; color:#64748b; text-transform:uppercase; letter-spacing:.05em; }
+  .kpi-value { font-size:22px; font-weight:600; color:#0f172a; margin-top:2px; }
+  .kpi-foot  { font-size:11px; color:#94a3b8; margin-top:2px; }
+  .bar { height:8px; border-radius:4px; background:#e2e8f0; overflow:hidden; }
+  .bar > span { display:block; height:100%; background:#0ea5e9; }
+  .bar.warn > span { background:#f59e0b; }
+  .bar.crit > span { background:#ef4444; }
+  table.cdr th, table.cdr td { padding:6px 10px; font-size:12px; }
+  table.cdr tr { border-bottom:1px solid #f1f5f9; }
+  .ghostbtn { padding:4px 10px; font-size:12px; border:1px solid #cbd5e1; border-radius:6px; }
+  .ghostbtn:hover { background:#f1f5f9; }
+  .primary { background:#0f172a; color:#fff; border-radius:6px; padding:6px 14px; font-size:13px; }
+  .primary:hover { background:#1e293b; }
+  .danger  { background:#dc2626; color:#fff; border-radius:6px; padding:6px 14px; font-size:13px; }
+  input,select,textarea { background:#fff; }
 </style>
 </head>
 <body class="bg-slate-50 text-slate-800">
-<div x-data="adminApp()" x-init="init()" class="min-h-screen">
 
-  <!-- Login -->
-  <template x-if="!me">
-    <div class="min-h-screen grid place-items-center">
-      <form @submit.prevent="login()" class="bg-white rounded-xl shadow p-8 w-96 space-y-4">
-        <h1 class="text-xl font-semibold">Tekomi PBX — Tenant Admin</h1>
-        <input x-model="loginForm.username" placeholder="Username" class="w-full border rounded p-2" autofocus>
-        <input x-model="loginForm.password" type="password" placeholder="Password" class="w-full border rounded p-2">
-        <button class="w-full py-2 rounded bg-slate-800 text-white">Sign in</button>
-        <div x-show="loginErr" class="text-red-600 text-sm" x-text="loginErr"></div>
-      </form>
-    </div>
-  </template>
+<!-- ========== MODE-SWITCH SHELL ============================================
+     This SPA serves two audiences:
+       - /pbx-admin/           → Admin SPA (superadmin / tenant_admin / supervisor)
+       - /pbx-admin/portal/    → End-user portal (ext + SIP password)
+     Mode is picked at page load from the URL.
+-->
+<div id="shell"></div>
 
-  <!-- App -->
-  <template x-if="me">
-    <div class="flex">
-      <aside class="w-56 h-screen sticky top-0 bg-slate-900 text-slate-100 p-4 space-y-1">
-        <div class="font-semibold text-lg mb-4">PBX Admin</div>
-        <template x-for="t in nav" :key="t.id">
-          <button @click="view = t.id"
-                  :class="view === t.id ? 'bg-slate-700' : 'hover:bg-slate-800'"
-                  class="w-full text-left px-3 py-2 rounded flex items-center gap-2 text-sm">
-            <span x-text="t.icon"></span><span x-text="t.label"></span>
-          </button>
-        </template>
-        <div class="pt-4 mt-4 border-t border-slate-700 text-xs">
-          <div class="opacity-70" x-text="me.username"></div>
-          <div class="opacity-50" x-text="me.role"></div>
-          <button @click="logout()" class="mt-2 text-slate-300 hover:text-white">Sign out</button>
-        </div>
-      </aside>
+<!-- ========== ADMIN APP ==================================================== -->
+<template id="tmpl-admin-app">
+  <div x-data="adminApp()" x-init="init()" class="min-h-screen">
+    <!-- Login -->
+    <template x-if="!me">
+      <div class="min-h-screen grid place-items-center">
+        <form @submit.prevent="login()" class="bg-white rounded-xl shadow p-8 w-96 space-y-4">
+          <h1 class="text-xl font-semibold">Tekomi PBX — Admin</h1>
+          <p class="text-xs text-slate-500">Dành cho superadmin / tenant_admin / supervisor.
+            Người dùng ext thường vào cổng
+            <a class="text-sky-600 underline" href="portal/">cá nhân tại đây</a>.</p>
+          <input x-model="loginForm.username" placeholder="Username" class="w-full border rounded p-2" autofocus>
+          <input x-model="loginForm.password" type="password" placeholder="Password" class="w-full border rounded p-2">
+          <button class="w-full py-2 rounded bg-slate-800 text-white">Sign in</button>
+          <div x-show="loginErr" class="text-red-600 text-sm" x-text="loginErr"></div>
+        </form>
+      </div>
+    </template>
 
-      <main class="flex-1 p-6 max-w-6xl">
-        <!-- Tenants -->
-        <section x-show="view === 'tenants'">
-          <div class="flex items-center justify-between mb-4">
-            <h2 class="text-xl font-semibold">Tenants</h2>
-            <button x-show="me.role === 'superadmin'" @click="openTenantForm(null)"
-                    class="bg-slate-800 text-white px-3 py-1.5 rounded text-sm">+ New</button>
+    <template x-if="me">
+      <div class="flex">
+        <aside class="w-56 h-screen sticky top-0 bg-slate-900 text-slate-100 p-4 space-y-1 overflow-y-auto">
+          <div class="font-semibold text-lg mb-4">PBX Admin</div>
+          <template x-for="t in nav" :key="t.id">
+            <button @click="view = t.id"
+                    :class="view === t.id ? 'bg-slate-700' : 'hover:bg-slate-800'"
+                    class="w-full text-left px-3 py-2 rounded text-sm flex items-center gap-2">
+              <span x-text="t.icon"></span><span x-text="t.label"></span>
+            </button>
+          </template>
+          <div class="pt-4 mt-4 border-t border-slate-700 text-xs">
+            <div class="opacity-70 truncate" x-text="me.username"></div>
+            <div class="opacity-50" x-text="me.role + (me.tenant_slug ? ' · ' + me.tenant_slug : '')"></div>
+            <button @click="view='account'" class="mt-2 text-slate-300 hover:text-white">Account</button><br>
+            <button @click="logout()" class="mt-1 text-slate-300 hover:text-white">Sign out</button>
           </div>
-          <div class="bg-white shadow rounded overflow-hidden">
-            <table class="min-w-full text-sm">
-              <thead class="bg-slate-100">
-                <tr><th class="p-2 text-left">Slug</th><th class="p-2 text-left">Name</th>
-                    <th class="p-2">Status</th><th class="p-2">Ext</th>
-                    <th class="p-2">Calls today</th><th class="p-2">Minutes today</th>
-                    <th class="p-2">Live</th><th class="p-2">Quota (min)</th><th></th></tr>
-              </thead>
-              <tbody>
-                <template x-for="t in tenants" :key="t.id">
-                  <tr class="border-t hover:bg-slate-50">
-                    <td class="p-2 font-mono text-xs" x-text="t.slug"></td>
-                    <td class="p-2" x-text="t.name"></td>
-                    <td class="p-2 text-center">
-                      <span class="pill" :class="{
-                        'bg-green-100 text-green-800': t.status==='active',
-                        'bg-yellow-100 text-yellow-800': t.status==='suspended',
-                        'bg-slate-200 text-slate-600': t.status==='archived'
-                      }" x-text="t.status"></span>
-                    </td>
-                    <td class="p-2 text-center" x-text="t.extensions_count"></td>
-                    <td class="p-2 text-center" x-text="t.calls_today"></td>
-                    <td class="p-2 text-center" x-text="Math.round(t.minutes_used_today * 10) / 10"></td>
-                    <td class="p-2 text-center" x-text="t.concurrent_now"></td>
-                    <td class="p-2 text-center" x-text="t.plan_minutes_quota || '∞'"></td>
-                    <td class="p-2 text-right">
-                      <button @click="openTenantDetail(t)" class="text-slate-600 hover:underline text-sm">Open</button>
-                    </td>
-                  </tr>
-                </template>
-                <tr x-show="tenants.length === 0"><td colspan="9" class="p-4 text-center text-slate-500">No tenants.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
+        </aside>
 
-        <!-- Detail -->
-        <section x-show="view === 'detail' && current">
-          <button @click="view='tenants'" class="text-sm text-slate-600 hover:underline mb-3">← Back</button>
-          <h2 class="text-xl font-semibold" x-text="current && (current.name + ' (' + current.slug + ')')"></h2>
+        <main class="flex-1 p-6 max-w-7xl">
 
-          <div class="grid grid-cols-4 gap-4 mt-4">
-            <div class="bg-white p-4 rounded shadow">
-              <div class="text-xs text-slate-500">Calls today</div>
-              <div class="text-2xl font-semibold" x-text="current.calls_today"></div>
-            </div>
-            <div class="bg-white p-4 rounded shadow">
-              <div class="text-xs text-slate-500">Minutes today</div>
-              <div class="text-2xl font-semibold" x-text="Math.round(current.minutes_used_today * 10) / 10"></div>
-            </div>
-            <div class="bg-white p-4 rounded shadow">
-              <div class="text-xs text-slate-500">Concurrent</div>
-              <div class="text-2xl font-semibold" x-text="current.concurrent_now"></div>
-              <div class="text-xs text-slate-400">cap <span x-text="current.concurrent_max || '∞'"></span></div>
-            </div>
-            <div class="bg-white p-4 rounded shadow">
-              <div class="text-xs text-slate-500">Extensions</div>
-              <div class="text-2xl font-semibold" x-text="current.extensions_count"></div>
-              <div class="text-xs text-slate-400">cap <span x-text="current.plan_extensions_max || '∞'"></span></div>
-            </div>
-          </div>
-
-          <div class="mt-6 bg-white rounded shadow p-4">
-            <div class="flex items-center justify-between">
-              <h3 class="font-medium">Webhook</h3>
-              <div class="space-x-2">
-                <button @click="testWebhook()" class="text-sm px-2 py-1 bg-slate-100 rounded">Send test</button>
-                <button @click="editingWebhook = !editingWebhook" class="text-sm text-slate-600 hover:underline">Edit</button>
-              </div>
-            </div>
-            <template x-if="!editingWebhook">
-              <div class="mt-2 text-sm space-y-1">
-                <div><span class="text-slate-500">URL:</span> <span class="font-mono" x-text="current.webhook_url || '(none)'"></span></div>
-                <div><span class="text-slate-500">Secret:</span> <span class="font-mono" x-text="current.webhook_secret ? '••••••' : '(none)'"></span></div>
-                <div><span class="text-slate-500">Events:</span> <span class="font-mono" x-text="(current.webhook_events || []).join(', ')"></span></div>
-              </div>
-            </template>
-            <template x-if="editingWebhook">
-              <form @submit.prevent="saveWebhook()" class="mt-2 space-y-2 text-sm">
-                <input x-model="webhookForm.url" placeholder="https://..." class="w-full border rounded p-1.5">
-                <input x-model="webhookForm.secret" placeholder="HMAC secret" class="w-full border rounded p-1.5">
-                <input x-model="webhookForm.eventsCSV" placeholder="call.ended, call.started, webhook.test" class="w-full border rounded p-1.5">
-                <button class="px-3 py-1 bg-slate-800 text-white rounded">Save</button>
-              </form>
-            </template>
-          </div>
-
-          <div class="mt-6 bg-white rounded shadow p-4">
-            <h3 class="font-medium mb-2">Recent webhook deliveries</h3>
-            <table class="min-w-full text-xs">
-              <thead class="text-slate-500">
-                <tr><th class="p-1 text-left">When</th><th>Event</th><th>Status</th><th>Attempt</th><th>HTTP</th><th class="text-left">Error</th></tr>
-              </thead>
-              <tbody>
-                <template x-for="w in webhookLog" :key="w.id">
-                  <tr class="border-t">
-                    <td class="p-1" x-text="(w.created_at || '').replace('T',' ').slice(0, 19)"></td>
-                    <td class="p-1 text-center" x-text="w.event"></td>
-                    <td class="p-1 text-center" x-text="w.status"></td>
-                    <td class="p-1 text-center" x-text="w.attempt"></td>
-                    <td class="p-1 text-center" x-text="w.response_code"></td>
-                    <td class="p-1" x-text="w.error || ''"></td>
-                  </tr>
-                </template>
-                <tr x-show="webhookLog.length === 0"><td colspan="6" class="p-2 text-center text-slate-400">No deliveries yet.</td></tr>
-              </tbody>
-            </table>
-          </div>
-
-          <div class="mt-6 bg-white rounded shadow p-4">
-            <h3 class="font-medium mb-2">DIDs</h3>
-            <table class="min-w-full text-sm">
-              <thead class="text-slate-500 text-xs"><tr><th class="p-1 text-left">Number</th><th>Direction</th><th class="text-left">Description</th></tr></thead>
-              <tbody>
-                <template x-for="d in dids" :key="d.id">
-                  <tr class="border-t"><td class="p-1 font-mono" x-text="d.number"></td>
-                    <td class="p-1 text-center" x-text="d.direction"></td>
-                    <td class="p-1" x-text="d.description || ''"></td></tr>
-                </template>
-              </tbody>
-            </table>
-            <form x-show="me.role === 'superadmin'" @submit.prevent="addDID()" class="mt-2 flex gap-2">
-              <input x-model="didForm.number" placeholder="Number" class="border rounded p-1 text-sm">
-              <select x-model="didForm.direction" class="border rounded p-1 text-sm">
-                <option value="both">both</option><option value="inbound">inbound</option><option value="outbound">outbound</option>
+          <!-- Dashboard -->
+          <section x-show="view === 'dashboard'">
+            <h2 class="text-xl font-semibold mb-4">Dashboard</h2>
+            <div class="flex items-center gap-3 mb-4 text-sm">
+              <label>Khoảng: </label>
+              <select x-model="dash.range" @change="loadDash()" class="border rounded p-1">
+                <option value="today">Hôm nay</option>
+                <option value="7">7 ngày</option>
+                <option value="30">30 ngày</option>
+                <option value="90">90 ngày</option>
+                <option value="all">Tất cả</option>
               </select>
-              <input x-model="didForm.description" placeholder="Note" class="border rounded p-1 text-sm flex-1">
-              <button class="px-3 py-1 bg-slate-800 text-white rounded text-sm">Add</button>
-            </form>
-          </div>
+              <template x-if="me.role === 'superadmin'">
+                <select x-model="dash.tenantID" @change="loadDash()" class="border rounded p-1">
+                  <option value="">Toàn hệ thống</option>
+                  <template x-for="t in tenants" :key="t.id">
+                    <option :value="t.id" x-text="t.slug + ' · ' + t.name"></option>
+                  </template>
+                </select>
+              </template>
+              <button @click="loadDash()" class="ghostbtn">↻</button>
+            </div>
 
-          <div class="mt-6 bg-white rounded shadow p-4">
-            <h3 class="font-medium mb-2">Extensions</h3>
-            <table class="min-w-full text-sm">
-              <thead class="text-slate-500 text-xs"><tr><th class="p-1">Ext</th><th class="text-left">Domain</th><th>Status</th><th class="text-left">Description</th></tr></thead>
-              <tbody>
-                <template x-for="e in exts">
-                  <tr class="border-t"><td class="p-1 text-center font-mono" x-text="e.ext"></td>
-                    <td class="p-1" x-text="e.domain"></td>
-                    <td class="p-1 text-center" x-text="e.enabled ? 'on' : 'off'"></td>
-                    <td class="p-1" x-text="e.description || ''"></td></tr>
+            <template x-if="dash.data">
+              <div>
+                <div class="grid grid-cols-2 md:grid-cols-6 gap-3 mb-4">
+                  <div class="kpi"><div class="kpi-label">Cuộc gọi</div>
+                    <div class="kpi-value" x-text="dash.data.totals.calls"></div></div>
+                  <div class="kpi"><div class="kpi-label">Vào</div>
+                    <div class="kpi-value" x-text="dash.data.totals.inbound"></div></div>
+                  <div class="kpi"><div class="kpi-label">Ra</div>
+                    <div class="kpi-value" x-text="dash.data.totals.outbound"></div></div>
+                  <div class="kpi"><div class="kpi-label">Trả lời</div>
+                    <div class="kpi-value" x-text="dash.data.totals.answered"></div>
+                    <div class="kpi-foot">ASR <span x-text="dash.data.totals.asr.toFixed(1)"></span>%</div></div>
+                  <div class="kpi"><div class="kpi-label">Phút</div>
+                    <div class="kpi-value" x-text="dash.data.totals.minutes.toFixed(1)"></div></div>
+                  <div class="kpi"><div class="kpi-label">Đồng thời</div>
+                    <div class="kpi-value" x-text="dash.data.totals.in_flight"></div></div>
+                </div>
+
+                <template x-if="dash.data.quota && dash.data.quota.plan_minutes_quota !== undefined && dash.tenantID !== ''">
+                  <div class="bg-white rounded shadow p-4 mb-4">
+                    <div class="font-medium mb-2 text-sm">Quota hôm nay</div>
+                    <div class="grid grid-cols-3 gap-6 text-xs">
+                      <div>
+                        <div class="flex justify-between"><span>Phút</span>
+                          <span x-text="dash.data.quota.minutes_used.toFixed(1) + ' / ' + (dash.data.quota.plan_minutes_quota || '∞')"></span></div>
+                        <div class="bar mt-1" :class="barClass(dash.data.quota.minutes_pct)">
+                          <span :style="'width:' + Math.min(100, dash.data.quota.minutes_pct) + '%'"></span></div>
+                      </div>
+                      <div>
+                        <div class="flex justify-between"><span>Cuộc</span>
+                          <span x-text="dash.data.quota.calls_used + ' / ' + (dash.data.quota.plan_calls_max || '∞')"></span></div>
+                        <div class="bar mt-1" :class="barClass(dash.data.quota.calls_pct)">
+                          <span :style="'width:' + Math.min(100, dash.data.quota.calls_pct) + '%'"></span></div>
+                      </div>
+                      <div>
+                        <div class="flex justify-between"><span>Extension</span>
+                          <span x-text="dash.data.quota.extensions_used + ' / ' + (dash.data.quota.plan_extensions_max || '∞')"></span></div>
+                        <div class="bar mt-1" :class="barClass(dash.data.quota.extensions_pct)">
+                          <span :style="'width:' + Math.min(100, dash.data.quota.extensions_pct) + '%'"></span></div>
+                      </div>
+                    </div>
+                  </div>
                 </template>
-              </tbody>
-            </table>
-          </div>
 
-          <div class="mt-6 bg-white rounded shadow p-4">
-            <h3 class="font-medium mb-2">Last CDRs</h3>
-            <table class="min-w-full text-sm">
-              <thead class="text-slate-500 text-xs">
-                <tr><th class="p-1 text-left">Start</th><th class="p-1">Dir</th>
-                    <th class="p-1 text-left">Caller</th><th class="p-1 text-left">Dest</th>
-                    <th class="p-1">Dur</th><th class="p-1">Bill</th><th class="p-1 text-left">Hangup</th></tr>
-              </thead>
-              <tbody>
-                <template x-for="c in cdrs" :key="c.uuid">
-                  <tr class="border-t">
-                    <td class="p-1" x-text="new Date(c.start * 1000).toLocaleString('vi-VN')"></td>
-                    <td class="p-1 text-center" x-text="c.direction"></td>
-                    <td class="p-1 font-mono text-xs" x-text="c.caller_num"></td>
-                    <td class="p-1 font-mono text-xs" x-text="c.destination"></td>
-                    <td class="p-1 text-center" x-text="c.duration + 's'"></td>
-                    <td class="p-1 text-center" x-text="c.billsec + 's'"></td>
-                    <td class="p-1 text-xs" x-text="c.hangup"></td>
-                  </tr>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                  <div class="bg-white rounded shadow p-4"><div class="text-sm font-medium mb-2">Theo ngày</div>
+                    <canvas id="chart-byday" height="160"></canvas></div>
+                  <div class="bg-white rounded shadow p-4"><div class="text-sm font-medium mb-2">Theo giờ (cao điểm)</div>
+                    <canvas id="chart-byhour" height="160"></canvas></div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                  <div class="bg-white rounded shadow p-4"><div class="text-sm font-medium mb-2">Lý do kết thúc</div>
+                    <canvas id="chart-byhangup" height="200"></canvas></div>
+                  <div class="bg-white rounded shadow p-4">
+                    <div class="text-sm font-medium mb-2">Top ext (số cuộc / phút)</div>
+                    <table class="w-full text-xs">
+                      <thead><tr class="text-slate-500"><th class="text-left">Ext</th><th>Cuộc</th><th>Phút</th></tr></thead>
+                      <tbody>
+                        <template x-for="e in (dash.data.top_exts||[])" :key="e.ext">
+                          <tr class="border-t"><td class="py-1" x-text="e.ext"></td>
+                            <td class="text-center" x-text="e.calls"></td>
+                            <td class="text-center" x-text="e.minutes"></td></tr>
+                        </template>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <template x-if="dash.data.noise">
+                  <div class="bg-amber-50 border border-amber-200 rounded p-3 text-xs mb-4">
+                    <div class="font-medium text-amber-800">Nhiễu quét (superadmin)</div>
+                    <div class="text-amber-700">
+                      <span x-text="dash.data.noise.calls"></span> cuộc, <span x-text="dash.data.noise.answered"></span> trả lời,
+                      <span x-text="dash.data.noise.minutes.toFixed(1)"></span> phút — <span x-text="dash.data.noise.note"></span>
+                    </div>
+                  </div>
                 </template>
-              </tbody>
-            </table>
-            <button class="text-xs text-slate-500 hover:underline mt-2" @click="downloadCDRs()">Export CSV</button>
-          </div>
-        </section>
 
-        <!-- Users -->
-        <section x-show="view === 'users'">
-          <div class="flex items-center justify-between mb-4">
-            <h2 class="text-xl font-semibold">Admin users</h2>
-            <button @click="openUserForm()" class="bg-slate-800 text-white px-3 py-1.5 rounded text-sm">+ New</button>
-          </div>
-          <div class="bg-white shadow rounded overflow-hidden">
-            <table class="min-w-full text-sm">
-              <thead class="bg-slate-100">
-                <tr><th class="p-2 text-left">Username</th><th>Role</th><th>Tenant</th><th>Enabled</th><th>Last login</th></tr>
-              </thead>
-              <tbody>
-                <template x-for="u in users" :key="u.id">
-                  <tr class="border-t">
-                    <td class="p-2 font-mono text-xs" x-text="u.username"></td>
-                    <td class="p-2 text-center" x-text="u.role"></td>
-                    <td class="p-2 text-center" x-text="u.tenant_id || '—'"></td>
-                    <td class="p-2 text-center" x-text="u.enabled ? 'yes' : 'no'"></td>
-                    <td class="p-2 text-center text-xs" x-text="u.last_login_at ? u.last_login_at.replace('T', ' ').slice(0, 19) : 'never'"></td>
-                  </tr>
-                </template>
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <!-- Grafana embed -->
-        <section x-show="view === 'grafana'" class="h-[90vh]">
-          <iframe :src="grafanaURL()" class="w-full h-full border rounded"></iframe>
-          <div class="text-xs text-slate-400 mt-1">Signed in as <span x-text="me.username"></span><span x-show="me.tenant_slug"> — tenant <span x-text="me.tenant_slug"></span></span></div>
-        </section>
-
-      </main>
-
-      <!-- Tenant form modal -->
-      <div x-show="tenantForm.open" @click.self="tenantForm.open=false"
-           class="fixed inset-0 bg-black/30 grid place-items-center">
-        <form @submit.prevent="submitTenant()" class="bg-white p-6 rounded shadow w-96 space-y-3">
-          <h3 class="font-semibold" x-text="tenantForm.id ? 'Edit tenant' : 'New tenant'"></h3>
-          <input x-model="tenantForm.slug" placeholder="slug (lowercase)" class="w-full border rounded p-2" :disabled="tenantForm.id">
-          <input x-model="tenantForm.name" placeholder="Display name" class="w-full border rounded p-2">
-          <div class="grid grid-cols-2 gap-2">
-            <label class="text-xs text-slate-500">Minutes quota
-              <input type="number" x-model.number="tenantForm.plan_minutes_quota" class="w-full border rounded p-1">
-            </label>
-            <label class="text-xs text-slate-500">Concurrent cap
-              <input type="number" x-model.number="tenantForm.concurrent_max" class="w-full border rounded p-1">
-            </label>
-            <label class="text-xs text-slate-500">Extensions cap
-              <input type="number" x-model.number="tenantForm.plan_extensions_max" class="w-full border rounded p-1">
-            </label>
-            <label class="text-xs text-slate-500">Calls cap/month
-              <input type="number" x-model.number="tenantForm.plan_calls_max" class="w-full border rounded p-1">
-            </label>
-          </div>
-          <div class="text-xs text-slate-500">0 = unlimited for any cap.</div>
-          <div class="flex justify-end gap-2">
-            <button type="button" @click="tenantForm.open=false" class="px-3 py-1 rounded border">Cancel</button>
-            <button class="px-3 py-1 rounded bg-slate-800 text-white">Save</button>
-          </div>
-          <div class="text-red-600 text-sm" x-show="tenantForm.err" x-text="tenantForm.err"></div>
-        </form>
-      </div>
-
-      <!-- User form modal -->
-      <div x-show="userForm.open" @click.self="userForm.open=false"
-           class="fixed inset-0 bg-black/30 grid place-items-center">
-        <form @submit.prevent="submitUser()" class="bg-white p-6 rounded shadow w-96 space-y-3">
-          <h3 class="font-semibold">New admin user</h3>
-          <input x-model="userForm.username" placeholder="username" class="w-full border rounded p-2">
-          <input x-model="userForm.password" type="password" placeholder="password" class="w-full border rounded p-2">
-          <input x-model="userForm.display_name" placeholder="Display name" class="w-full border rounded p-2">
-          <select x-model="userForm.role" class="w-full border rounded p-2">
-            <option value="tenant_admin">tenant_admin</option>
-            <option value="superadmin">superadmin</option>
-          </select>
-          <select x-show="userForm.role==='tenant_admin'" x-model.number="userForm.tenant_id" class="w-full border rounded p-2">
-            <template x-for="t in tenants" :key="t.id">
-              <option :value="t.id" x-text="t.slug + ' — ' + t.name"></option>
+                <button @click="exportCDR()" class="ghostbtn">Xuất CDR CSV</button>
+              </div>
             </template>
-          </select>
-          <div class="flex justify-end gap-2">
-            <button type="button" @click="userForm.open=false" class="px-3 py-1 rounded border">Cancel</button>
-            <button class="px-3 py-1 rounded bg-slate-800 text-white">Save</button>
-          </div>
-          <div class="text-red-600 text-sm" x-show="userForm.err" x-text="userForm.err"></div>
+          </section>
+
+          <!-- Tenants -->
+          <section x-show="view === 'tenants'">
+            <div class="flex items-center justify-between mb-4">
+              <h2 class="text-xl font-semibold">Tenants</h2>
+              <button x-show="me.role === 'superadmin'" @click="openTenantForm(null)" class="primary">+ New tenant</button>
+            </div>
+            <div class="bg-white shadow rounded overflow-hidden">
+              <table class="min-w-full text-sm">
+                <thead class="bg-slate-100">
+                  <tr><th class="p-2 text-left">Slug</th><th class="p-2 text-left">Name</th>
+                      <th class="p-2">Status</th><th class="p-2">Ext</th>
+                      <th class="p-2">Hôm nay</th><th class="p-2">Phút</th>
+                      <th class="p-2">Live</th><th class="p-2">Quota phút</th><th></th></tr>
+                </thead>
+                <tbody>
+                  <template x-for="t in tenants" :key="t.id">
+                    <tr class="border-t hover:bg-slate-50">
+                      <td class="p-2 font-mono text-xs" x-text="t.slug"></td>
+                      <td class="p-2" x-text="t.name"></td>
+                      <td class="p-2 text-center">
+                        <span class="pill" :class="statusPill(t.status)" x-text="t.status"></span>
+                      </td>
+                      <td class="p-2 text-center" x-text="t.extensions_count"></td>
+                      <td class="p-2 text-center" x-text="t.calls_today"></td>
+                      <td class="p-2 text-center" x-text="Math.round(t.minutes_used_today*10)/10"></td>
+                      <td class="p-2 text-center" x-text="t.concurrent_now"></td>
+                      <td class="p-2 text-center" x-text="t.plan_minutes_quota || '∞'"></td>
+                      <td class="p-2 text-right space-x-1">
+                        <button class="ghostbtn" @click="openTenant(t)">Mở</button>
+                        <button x-show="me.role === 'superadmin'" class="ghostbtn" @click="openTenantForm(t)">Sửa</button>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Tenant form -->
+            <div x-show="tenantForm" class="fixed inset-0 bg-black/30 grid place-items-center z-50" x-cloak>
+              <div class="bg-white rounded-xl p-6 w-[480px] space-y-3">
+                <h3 class="text-lg font-semibold" x-text="tenantForm?.id ? 'Sửa tenant' : 'Tạo tenant'"></h3>
+                <template x-if="tenantForm">
+                  <div class="space-y-2 text-sm">
+                    <label class="block">Slug <input class="w-full border rounded p-1.5" x-model="tenantForm.slug" :disabled="tenantForm.id"></label>
+                    <label class="block">Name <input class="w-full border rounded p-1.5" x-model="tenantForm.name"></label>
+                    <div class="grid grid-cols-2 gap-2">
+                      <label>Quota phút<input type="number" class="w-full border rounded p-1.5" x-model.number="tenantForm.plan_minutes_quota"></label>
+                      <label>Quota cuộc<input type="number" class="w-full border rounded p-1.5" x-model.number="tenantForm.plan_calls_max"></label>
+                      <label>Max ext<input type="number" class="w-full border rounded p-1.5" x-model.number="tenantForm.plan_extensions_max"></label>
+                      <label>Đồng thời<input type="number" class="w-full border rounded p-1.5" x-model.number="tenantForm.concurrent_max"></label>
+                    </div>
+                    <p class="text-xs text-slate-500">0 = không giới hạn</p>
+                  </div>
+                </template>
+                <div class="flex justify-end gap-2 pt-2">
+                  <button @click="tenantForm=null" class="ghostbtn">Huỷ</button>
+                  <button @click="saveTenant()" class="primary">Lưu</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tenant detail -->
+          <section x-show="view === 'tenant-detail'" x-cloak>
+            <template x-if="detail">
+              <div>
+                <div class="flex items-center gap-3 mb-4">
+                  <button @click="view='tenants'" class="ghostbtn">← Tenants</button>
+                  <h2 class="text-xl font-semibold" x-text="detail.name"></h2>
+                  <span class="pill" :class="statusPill(detail.status)" x-text="detail.status"></span>
+                  <span x-show="me.role==='superadmin'" class="ml-auto space-x-2">
+                    <button class="ghostbtn" @click="setTenantStatus('active')">Active</button>
+                    <button class="ghostbtn" @click="setTenantStatus('suspended')">Suspend</button>
+                    <button class="danger" @click="archiveTenant()">Archive</button>
+                  </span>
+                </div>
+                <div class="border-b mb-4 text-sm flex gap-4">
+                  <template x-for="tab in ['overview','extensions','dids','cdr','webhook']">
+                    <button :class="detail.tab===tab ? 'border-b-2 border-slate-800 text-slate-800 font-medium pb-2' : 'text-slate-500 pb-2'"
+                            @click="detail.tab=tab; tabChanged()" x-text="tab"></button>
+                  </template>
+                </div>
+
+                <!-- OVERVIEW -->
+                <div x-show="detail.tab==='overview'">
+                  <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+                    <div class="kpi"><div class="kpi-label">Ext</div><div class="kpi-value" x-text="detail.extensions_count"></div></div>
+                    <div class="kpi"><div class="kpi-label">Hôm nay</div><div class="kpi-value" x-text="detail.calls_today"></div></div>
+                    <div class="kpi"><div class="kpi-label">Phút</div><div class="kpi-value" x-text="detail.minutes_used_today.toFixed(1)"></div></div>
+                    <div class="kpi"><div class="kpi-label">Đang gọi</div><div class="kpi-value" x-text="detail.concurrent_now"></div></div>
+                  </div>
+                  <template x-if="me.role==='superadmin'">
+                    <div class="bg-white rounded shadow p-4 text-sm">
+                      <div class="font-medium mb-2">Grafana</div>
+                      <a class="text-sky-600 underline" :href="'/pbx-admin/grafana/?var-tenant=' + detail.slug" target="_blank">Mở dashboard</a>
+                    </div>
+                  </template>
+                </div>
+
+                <!-- EXTENSIONS -->
+                <div x-show="detail.tab==='extensions'">
+                  <div class="flex items-center gap-3 mb-3">
+                    <h3 class="text-md font-medium">Extensions</h3>
+                    <button x-show="canWrite()" @click="openExtForm(null)" class="primary">+ New</button>
+                  </div>
+                  <table class="bg-white shadow rounded w-full text-sm">
+                    <thead class="bg-slate-100"><tr><th class="p-2 text-left">Ext</th>
+                      <th class="p-2 text-left">Domain</th><th class="p-2 text-left">Caller-ID</th>
+                      <th class="p-2">DND</th><th class="p-2">CFwd</th>
+                      <th class="p-2">Outbound DID</th><th class="p-2">Enabled</th><th></th></tr></thead>
+                    <tbody>
+                      <template x-for="e in extensions" :key="e.id">
+                        <tr class="border-t">
+                          <td class="p-2 font-mono" x-text="e.ext"></td>
+                          <td class="p-2" x-text="e.domain"></td>
+                          <td class="p-2" x-text="e.caller_id_name || '—'"></td>
+                          <td class="p-2 text-center" x-text="e.dnd?'🔕':''"></td>
+                          <td class="p-2 text-xs" x-text="e.cfwd_mode==='none'?'':(e.cfwd_mode+'→'+(e.cfwd_number||''))"></td>
+                          <td class="p-2 text-xs" x-text="(dids.find(d=>d.id===e.outbound_did_id)||{}).number || ''"></td>
+                          <td class="p-2 text-center" x-text="e.enabled?'✓':'✗'"></td>
+                          <td class="p-2 text-right space-x-1">
+                            <button x-show="canWrite()" class="ghostbtn" @click="openExtForm(e)">Sửa</button>
+                            <button x-show="canWrite()" class="ghostbtn" @click="resetExtPassword(e)">Pwd</button>
+                            <button x-show="canWrite()" class="ghostbtn text-red-600" @click="deleteExtension(e)">Xoá</button>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <p class="text-xs text-slate-500 mt-2">Sau khi tạo/sửa, chạy
+                    <code class="bg-slate-100 px-1 rounded">docker restart custompbx-host</code> để FS nạp cache mới.</p>
+
+                  <div x-show="extForm" class="fixed inset-0 bg-black/30 grid place-items-center z-50" x-cloak>
+                    <div class="bg-white rounded-xl p-6 w-[500px] space-y-3" x-cloak>
+                      <h3 class="text-lg font-semibold" x-text="extForm?.id ? 'Sửa extension' : 'Tạo extension'"></h3>
+                      <template x-if="extForm">
+                        <div class="space-y-2 text-sm">
+                          <label>Ext <input class="w-full border rounded p-1.5" x-model="extForm.ext" :disabled="extForm.id"></label>
+                          <label>Domain
+                            <select class="w-full border rounded p-1.5" x-model="extForm.domain_name" :disabled="extForm.id">
+                              <template x-for="d in detail.domains || []"><option x-text="d"></option></template>
+                            </select>
+                          </label>
+                          <label>Tên hiển thị (Caller-ID name)<input class="w-full border rounded p-1.5" x-model="extForm.caller_id_name"></label>
+                          <label>Mô tả<input class="w-full border rounded p-1.5" x-model="extForm.description"></label>
+                          <label>Outbound DID (CLI gọi ra)
+                            <select class="w-full border rounded p-1.5" x-model.number="extForm.outbound_did_id">
+                              <option :value="null">—</option>
+                              <template x-for="d in dids" :key="d.id">
+                                <option :value="d.id" x-text="d.number + (d.description ? ' · ' + d.description : '')"></option>
+                              </template>
+                            </select>
+                          </label>
+                          <label class="flex items-center gap-2"><input type="checkbox" x-model="extForm.enabled">Enabled</label>
+                        </div>
+                      </template>
+                      <div class="flex justify-end gap-2 pt-2">
+                        <button @click="extForm=null" class="ghostbtn">Huỷ</button>
+                        <button @click="saveExt()" class="primary">Lưu</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- DIDS -->
+                <div x-show="detail.tab==='dids'">
+                  <div class="flex items-center gap-3 mb-3">
+                    <h3 class="text-md font-medium">DIDs (số điện thoại)</h3>
+                    <button x-show="me.role==='superadmin'" @click="openDIDForm()" class="primary">+ Add DID</button>
+                  </div>
+                  <table class="bg-white shadow rounded w-full text-sm">
+                    <thead class="bg-slate-100"><tr><th class="p-2 text-left">Number</th>
+                      <th class="p-2">Direction</th><th class="p-2 text-left">Description</th>
+                      <th class="p-2">Enabled</th><th></th></tr></thead>
+                    <tbody>
+                      <template x-for="d in dids" :key="d.id">
+                        <tr class="border-t">
+                          <td class="p-2 font-mono" x-text="d.number"></td>
+                          <td class="p-2 text-center" x-text="d.direction"></td>
+                          <td class="p-2" x-text="d.description || ''"></td>
+                          <td class="p-2 text-center" x-text="d.enabled?'✓':'✗'"></td>
+                          <td class="p-2 text-right">
+                            <button x-show="canWrite()" class="ghostbtn" @click="assignDID(d)">Gán ext inbound</button>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+
+                <!-- CDR -->
+                <div x-show="detail.tab==='cdr'">
+                  <div class="flex gap-2 items-center mb-2">
+                    <h3 class="text-md font-medium">Nhật ký cuộc gọi</h3>
+                    <button @click="exportCDR()" class="ghostbtn ml-auto">Xuất CSV</button>
+                  </div>
+                  <div class="bg-white shadow rounded overflow-hidden"><table class="cdr w-full">
+                    <thead class="bg-slate-100"><tr><th class="text-left">Khi</th><th class="text-left">Từ</th>
+                      <th class="text-left">Đến</th><th>Hướng</th><th>Thời lượng</th><th class="text-left">Kết thúc</th></tr></thead>
+                    <tbody>
+                      <template x-for="c in cdr" :key="c.uuid">
+                        <tr><td x-text="fmtTime(c.start)"></td>
+                          <td class="font-mono" x-text="c.caller_num||''"></td>
+                          <td class="font-mono" x-text="c.destination||''"></td>
+                          <td class="text-center" x-text="c.direction"></td>
+                          <td class="text-center" x-text="fmtDur(c.billsec)"></td>
+                          <td x-text="c.hangup"></td></tr>
+                      </template>
+                    </tbody>
+                  </table></div>
+                </div>
+
+                <!-- WEBHOOK -->
+                <div x-show="detail.tab==='webhook'" class="space-y-4">
+                  <div class="bg-white rounded shadow p-4 space-y-2 text-sm">
+                    <h3 class="font-medium mb-1">Webhook</h3>
+                    <label>URL<input class="w-full border rounded p-1.5" x-model="webhook.webhook_url"></label>
+                    <label>Secret<input class="w-full border rounded p-1.5" x-model="webhook.webhook_secret"></label>
+                    <label>Events
+                      <input class="w-full border rounded p-1.5"
+                             :value="(webhook.webhook_events||[]).join(',')"
+                             @input="webhook.webhook_events = $event.target.value.split(',').map(s=>s.trim()).filter(Boolean)">
+                    </label>
+                    <div class="flex gap-2">
+                      <button @click="saveWebhook()" class="primary">Lưu</button>
+                      <button @click="testWebhook()" class="ghostbtn">Test</button>
+                    </div>
+                  </div>
+                  <div class="bg-white rounded shadow p-4 text-sm">
+                    <h3 class="font-medium mb-2">Delivery log</h3>
+                    <table class="w-full text-xs"><thead class="text-slate-500">
+                      <tr><th class="text-left p-1">Khi</th><th class="text-left">Event</th>
+                      <th>Attempt</th><th>Status</th><th class="text-left">Lỗi</th></tr></thead><tbody>
+                      <template x-for="l in webhookLog" :key="l.id">
+                        <tr class="border-t"><td class="p-1" x-text="fmtTimeISO(l.created_at)"></td>
+                          <td x-text="l.event"></td>
+                          <td class="text-center" x-text="l.attempt"></td>
+                          <td class="text-center">
+                            <span class="pill" :class="{
+                              'bg-green-100 text-green-800': l.status==='delivered',
+                              'bg-amber-100 text-amber-800': l.status==='retry'||l.status==='pending',
+                              'bg-rose-100 text-rose-800': l.status==='error'
+                            }" x-text="l.status"></span>
+                          </td>
+                          <td class="truncate max-w-[300px]" x-text="l.error||''"></td></tr>
+                      </template>
+                    </tbody></table>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </section>
+
+          <!-- Admin users -->
+          <section x-show="view === 'users'">
+            <div class="flex items-center justify-between mb-3">
+              <h2 class="text-xl font-semibold">Admin users</h2>
+              <button @click="openUserForm()" class="primary">+ New user</button>
+            </div>
+            <table class="bg-white shadow rounded w-full text-sm">
+              <thead class="bg-slate-100"><tr>
+                <th class="p-2 text-left">Username</th><th class="p-2">Role</th>
+                <th class="p-2">Tenant</th><th class="p-2">Enabled</th><th class="p-2">Locked</th>
+                <th class="p-2 text-left">Last login</th><th></th></tr></thead>
+              <tbody>
+                <template x-for="u in adminUsers" :key="u.id">
+                  <tr class="border-t">
+                    <td class="p-2" x-text="u.username"></td>
+                    <td class="p-2 text-center" x-text="u.role"></td>
+                    <td class="p-2 text-center" x-text="u.tenant_id||'—'"></td>
+                    <td class="p-2 text-center" x-text="u.enabled?'✓':'✗'"></td>
+                    <td class="p-2 text-center" x-text="u.locked_until?'🔒':''"></td>
+                    <td class="p-2" x-text="u.last_login_at?fmtTimeISO(u.last_login_at):'—'"></td>
+                    <td class="p-2 text-right space-x-1">
+                      <button class="ghostbtn" @click="resetUserPassword(u)">Reset pwd</button>
+                      <button class="ghostbtn" @click="toggleUser(u)" x-text="u.enabled?'Disable':'Enable'"></button>
+                      <button class="ghostbtn text-red-600" @click="deleteUser(u)">Xoá</button>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+
+            <div x-show="userForm" class="fixed inset-0 bg-black/30 grid place-items-center z-50" x-cloak>
+              <div class="bg-white rounded-xl p-6 w-[480px] space-y-3">
+                <h3 class="text-lg font-semibold">Tạo admin user</h3>
+                <template x-if="userForm">
+                  <div class="space-y-2 text-sm">
+                    <label>Username <input class="w-full border rounded p-1.5" x-model="userForm.username"></label>
+                    <label>Password (≥8) <input type="password" class="w-full border rounded p-1.5" x-model="userForm.password"></label>
+                    <label>Display name <input class="w-full border rounded p-1.5" x-model="userForm.display_name"></label>
+                    <label>Role
+                      <select class="w-full border rounded p-1.5" x-model="userForm.role">
+                        <option x-show="me.role==='superadmin'" value="superadmin">superadmin</option>
+                        <option value="tenant_admin">tenant_admin</option>
+                        <option value="supervisor">supervisor</option>
+                      </select>
+                    </label>
+                    <template x-if="me.role==='superadmin' && userForm.role !== 'superadmin'">
+                      <label>Tenant
+                        <select class="w-full border rounded p-1.5" x-model.number="userForm.tenant_id">
+                          <template x-for="t in tenants" :key="t.id">
+                            <option :value="t.id" x-text="t.slug + ' · ' + t.name"></option>
+                          </template>
+                        </select>
+                      </label>
+                    </template>
+                  </div>
+                </template>
+                <div class="flex justify-end gap-2 pt-2">
+                  <button @click="userForm=null" class="ghostbtn">Huỷ</button>
+                  <button @click="saveUser()" class="primary">Tạo</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Audit -->
+          <section x-show="view === 'audit'">
+            <h2 class="text-xl font-semibold mb-3">Audit log</h2>
+            <table class="bg-white shadow rounded w-full text-xs">
+              <thead class="bg-slate-100"><tr>
+                <th class="p-2 text-left">Khi</th><th class="p-2 text-left">Actor</th><th class="p-2">Role</th>
+                <th class="p-2 text-left">Action</th><th class="p-2">Target</th>
+                <th class="p-2">IP</th><th class="p-2 text-left">Detail</th></tr></thead>
+              <tbody>
+                <template x-for="a in audit" :key="a.id">
+                  <tr class="border-t">
+                    <td class="p-2" x-text="fmtTimeISO(a.at)"></td>
+                    <td class="p-2" x-text="a.actor||'—'"></td>
+                    <td class="p-2 text-center" x-text="a.role||''"></td>
+                    <td class="p-2 font-mono" x-text="a.action"></td>
+                    <td class="p-2 font-mono" x-text="(a.target_kind||'')+ (a.target_id?':'+a.target_id:'')"></td>
+                    <td class="p-2 text-xs" x-text="a.remote_addr||''"></td>
+                    <td class="p-2 text-xs truncate max-w-[400px]" x-text="a.detail||''"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </section>
+
+          <!-- Account (change own password) -->
+          <section x-show="view === 'account'">
+            <h2 class="text-xl font-semibold mb-3">Tài khoản của tôi</h2>
+            <div class="bg-white rounded shadow p-6 max-w-md space-y-3 text-sm">
+              <div><span class="text-slate-500">Username: </span><span x-text="me.username"></span></div>
+              <div><span class="text-slate-500">Role: </span><span x-text="me.role"></span></div>
+              <h3 class="pt-4 font-medium">Đổi mật khẩu</h3>
+              <input type="password" placeholder="Mật khẩu hiện tại" class="w-full border rounded p-1.5" x-model="pwd.old">
+              <input type="password" placeholder="Mật khẩu mới (≥8)" class="w-full border rounded p-1.5" x-model="pwd.new1">
+              <input type="password" placeholder="Nhập lại" class="w-full border rounded p-1.5" x-model="pwd.new2">
+              <button @click="changeOwnPassword()" class="primary">Đổi</button>
+              <div x-show="pwd.msg" class="text-xs text-slate-600" x-text="pwd.msg"></div>
+            </div>
+          </section>
+
+        </main>
+      </div>
+    </template>
+  </div>
+</template>
+
+<!-- ========== PORTAL APP (end-user) ======================================== -->
+<template id="tmpl-portal-app">
+  <div x-data="portalApp()" x-init="init()" class="min-h-screen">
+    <template x-if="!me">
+      <div class="min-h-screen grid place-items-center">
+        <form @submit.prevent="login()" class="bg-white rounded-xl shadow p-8 w-96 space-y-4">
+          <h1 class="text-xl font-semibold">Cổng cá nhân</h1>
+          <p class="text-xs text-slate-500">Đăng nhập bằng ext@domain + mật khẩu SIP. Ví dụ: <code>1099@td1.tekomi.vn</code>.</p>
+          <input x-model="loginForm.user" placeholder="ext@domain" class="w-full border rounded p-2" autofocus>
+          <input x-model="loginForm.password" type="password" placeholder="SIP password" class="w-full border rounded p-2">
+          <button class="w-full py-2 rounded bg-slate-800 text-white">Sign in</button>
+          <div x-show="loginErr" class="text-red-600 text-sm" x-text="loginErr"></div>
+          <div class="text-xs text-slate-500">Admin / tenant_admin dùng <a class="text-sky-600 underline" href="..">trang quản trị</a>.</div>
         </form>
       </div>
-    </div>
-  </template>
-</div>
+    </template>
+    <template x-if="me">
+      <div class="max-w-5xl mx-auto p-6 space-y-4">
+        <div class="flex items-center gap-3">
+          <div>
+            <div class="text-xs text-slate-500">Extension</div>
+            <div class="text-lg font-semibold" x-text="me.ext + '@' + me.domain"></div>
+          </div>
+          <button @click="view='history'" class="ghostbtn" :class="view==='history'?'bg-slate-200':''">Lịch sử</button>
+          <button @click="view='settings'" class="ghostbtn" :class="view==='settings'?'bg-slate-200':''">Cài đặt</button>
+          <button @click="view='directory'" class="ghostbtn" :class="view==='directory'?'bg-slate-200':''">Danh bạ</button>
+          <button @click="view='password'" class="ghostbtn" :class="view==='password'?'bg-slate-200':''">Mật khẩu SIP</button>
+          <button @click="logout()" class="ghostbtn ml-auto">Thoát</button>
+        </div>
+        <template x-if="me.must_change_password">
+          <div class="bg-amber-50 border border-amber-200 rounded p-3 text-sm">
+            Bạn đang dùng mật khẩu mặc định/yếu. <button @click="view='password'" class="underline text-amber-700">Đổi ngay</button>.
+          </div>
+        </template>
+
+        <section x-show="view==='history'">
+          <div class="flex items-center gap-2 mb-2 text-sm">
+            <label>Khoảng</label>
+            <select x-model="histDays" @change="loadCDR()" class="border rounded p-1">
+              <option value="7">7 ngày</option><option value="30">30 ngày</option><option value="90">90 ngày</option>
+            </select>
+          </div>
+          <div class="bg-white rounded shadow overflow-hidden"><table class="cdr w-full">
+            <thead class="bg-slate-100"><tr><th class="text-left">Khi</th><th class="text-left">Đối phương</th>
+              <th>Hướng</th><th>Thời lượng</th><th class="text-left">Kết thúc</th><th>Ghi âm</th></tr></thead>
+            <tbody>
+              <template x-for="c in cdr" :key="c.uuid">
+                <tr><td x-text="fmtTime(c.start)"></td>
+                  <td class="font-mono" x-text="c.direction==='inbound' ? (c.caller_num||'') : (c.destination||'')"></td>
+                  <td class="text-center" x-text="c.direction"></td>
+                  <td class="text-center" x-text="fmtDur(c.billsec)"></td>
+                  <td x-text="c.hangup"></td>
+                  <td class="text-center" x-text="c.has_recording?'●':''"></td></tr>
+              </template>
+            </tbody>
+          </table></div>
+        </section>
+
+        <section x-show="view==='settings'" class="bg-white rounded shadow p-4 text-sm space-y-4 max-w-xl">
+          <h3 class="font-medium">Chế độ cuộc gọi</h3>
+          <label class="flex items-center gap-2"><input type="checkbox" x-model="state.dnd"> Không làm phiền (DND)</label>
+          <label class="block">Chuyển tiếp
+            <select class="w-full border rounded p-1.5" x-model="state.cfwd_mode">
+              <option value="none">Tắt</option>
+              <option value="always">Luôn luôn</option>
+              <option value="busy">Khi bận</option>
+              <option value="noanswer">Khi không trả lời</option>
+            </select>
+          </label>
+          <label x-show="state.cfwd_mode !== 'none'" class="block">Số chuyển tiếp
+            <input class="w-full border rounded p-1.5" x-model="state.cfwd_number" placeholder="Ví dụ 0912345678">
+          </label>
+          <label class="block">Caller-ID khi gọi ra
+            <select class="w-full border rounded p-1.5" x-model.number="state.preferred_outbound_did">
+              <option :value="null">— mặc định —</option>
+              <template x-for="d in myDIDs" :key="d.id">
+                <option :value="d.id" x-text="d.number"></option>
+              </template>
+            </select>
+          </label>
+          <button @click="saveState()" class="primary">Lưu</button>
+          <div x-show="stateMsg" class="text-xs text-slate-600" x-text="stateMsg"></div>
+        </section>
+
+        <section x-show="view==='directory'">
+          <h3 class="font-medium mb-2">Danh bạ nội bộ</h3>
+          <table class="bg-white rounded shadow w-full text-sm"><thead class="bg-slate-100">
+            <tr><th class="p-2 text-left">Ext</th><th class="p-2 text-left">Mô tả</th></tr></thead>
+            <tbody>
+              <template x-for="d in directory" :key="d.ext">
+                <tr class="border-t"><td class="p-2 font-mono" x-text="d.ext"></td>
+                  <td class="p-2" x-text="d.description||''"></td></tr>
+              </template>
+            </tbody>
+          </table>
+        </section>
+
+        <section x-show="view==='password'" class="bg-white rounded shadow p-4 text-sm space-y-3 max-w-md">
+          <h3 class="font-medium">Đổi mật khẩu SIP</h3>
+          <p class="text-xs text-slate-500">Sau khi đổi, thiết bị SIP (miPhone/điện thoại) PHẢI đăng ký lại với mật khẩu mới.</p>
+          <input type="password" placeholder="Mật khẩu SIP hiện tại" class="w-full border rounded p-1.5" x-model="pwd.old">
+          <input type="password" placeholder="Mật khẩu mới (≥8)" class="w-full border rounded p-1.5" x-model="pwd.new1">
+          <input type="password" placeholder="Nhập lại" class="w-full border rounded p-1.5" x-model="pwd.new2">
+          <button @click="changePassword()" class="primary">Đổi</button>
+          <div x-show="pwd.msg" class="text-xs text-slate-600" x-text="pwd.msg"></div>
+        </section>
+      </div>
+    </template>
+  </div>
+</template>
 
 <script>
+// ----------------------------------------------------------------------
+// Helpers shared by both apps.
+// ----------------------------------------------------------------------
+function api(path, opts = {}) {
+  opts.credentials = 'include';
+  opts.headers = Object.assign({'Content-Type':'application/json'}, opts.headers || {});
+  return fetch(path, opts).then(async r => {
+    if (!r.ok) {
+      let msg = r.statusText;
+      try { const j = await r.json(); if (j.error) msg = j.error; } catch(e){}
+      const err = new Error(msg); err.status = r.status; throw err;
+    }
+    return r.json().catch(() => ({}));
+  });
+}
+function fmtTime(ts) { if (!ts) return ''; return new Date(ts*1000).toLocaleString('vi-VN'); }
+function fmtTimeISO(s) { if (!s) return ''; return new Date(s).toLocaleString('vi-VN'); }
+function fmtDur(s) { if (!s) return '—'; const m = Math.floor(s/60), r = s%60; return m + ':' + String(r).padStart(2,'0'); }
+
+// Pick mode from URL and swap the right template into the shell BEFORE
+// Alpine picks up the x-data attributes.
+(function bootShell() {
+  const mode = location.pathname.replace(/\/+$/, '').endsWith('/portal') ? 'portal' : 'admin';
+  const tmpl = document.getElementById(mode === 'portal' ? 'tmpl-portal-app' : 'tmpl-admin-app');
+  document.getElementById('shell').innerHTML = tmpl.innerHTML;
+})();
+
+// ---------- Admin SPA ----------
 function adminApp() {
   return {
-    me: null,
-    view: 'tenants',
-    loginForm: { username: '', password: '' },
-    loginErr: '',
-    tenants: [],
-    users: [],
-    current: null,
-    cdrs: [],
-    exts: [],
-    dids: [],
-    webhookLog: [],
-    editingWebhook: false,
-    webhookForm: { url: '', secret: '', eventsCSV: '' },
-    didForm: { number: '', direction: 'both', description: '' },
-    tenantForm: { open: false, id: null, slug: '', name: '', plan_minutes_quota: 0, plan_calls_max: 0, plan_extensions_max: 0, concurrent_max: 0, err: '' },
-    userForm: { open: false, username: '', password: '', display_name: '', role: 'tenant_admin', tenant_id: null, err: '' },
-
-    get nav() {
-      const n = [{ id: 'tenants', label: 'Tenants', icon: '▦' }];
-      if (this.me && this.me.role === 'superadmin') n.push({ id: 'users', label: 'Admin users', icon: '◉' });
-      n.push({ id: 'grafana', label: 'Grafana', icon: '▲' });
-      return n;
-    },
+    me: null, view: 'dashboard',
+    loginForm: {username:'', password:''}, loginErr: '',
+    nav: [],
+    tenants: [], detail: null, extensions: [], dids: [], cdr: [],
+    webhook: {}, webhookLog: [], adminUsers: [], audit: [],
+    dash: { range: '7', tenantID: '', data: null },
+    chartCache: {},
+    tenantForm: null, extForm: null, userForm: null,
+    pwd: { old:'', new1:'', new2:'', msg:'' },
 
     async init() {
-      try {
-        const r = await fetch('/api/me');
-        if (r.ok) { this.me = await r.json(); await this.refreshTenants(); if (this.me.role === 'superadmin') await this.refreshUsers(); }
-      } catch (e) {}
+      try { this.me = await api('api/me'); this.buildNav(); this.loadTenants(); this.loadDash(); }
+      catch(e) {}
+      // react to nav changes without a mutation observer
+      this.$watch('view', v => {
+        if (v==='users') this.loadAdminUsers();
+        if (v==='audit') this.loadAudit();
+        if (v==='dashboard') this.loadDash();
+      });
     },
-
+    buildNav() {
+      const n = [{id:'dashboard', icon:'📊', label:'Dashboard'}];
+      n.push({id:'tenants', icon:'🏢', label: this.me.role==='superadmin' ? 'Tenants' : 'My tenant'});
+      n.push({id:'users',   icon:'👥', label:'Admin users'});
+      n.push({id:'audit',   icon:'📝', label:'Audit log'});
+      this.nav = n;
+      if (this.me.role !== 'superadmin' && this.me.tenant_id) {
+        this.dash.tenantID = this.me.tenant_id;
+      }
+    },
     async login() {
       this.loginErr = '';
-      const r = await fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(this.loginForm) });
-      if (!r.ok) { this.loginErr = (await r.json()).error || 'login failed'; return; }
-      await this.init();
+      try {
+        await api('api/login', {method:'POST', body: JSON.stringify(this.loginForm)});
+        this.me = await api('api/me'); this.buildNav(); this.loadTenants(); this.loadDash();
+      } catch(e) { this.loginErr = e.message; }
     },
+    async logout() { try { await api('api/logout', {method:'POST'}); } catch(e){} this.me = null; },
+    statusPill(s) { return {
+      active:'bg-green-100 text-green-800',
+      suspended:'bg-yellow-100 text-yellow-800',
+      archived:'bg-slate-200 text-slate-600'
+    }[s] || 'bg-slate-100'; },
+    canWrite() { return this.me && (this.me.role==='superadmin' || this.me.role==='tenant_admin'); },
+    barClass(pct) { return pct>=100 ? 'crit' : pct>=80 ? 'warn' : ''; },
 
-    async logout() { await fetch('/api/logout', { method: 'POST' }); this.me = null; },
-
-    async refreshTenants() {
-      const r = await fetch('/api/tenants'); if (r.ok) this.tenants = await r.json();
+    async loadTenants() {
+      try { this.tenants = await api('api/tenants'); } catch(e){}
     },
-
-    async refreshUsers() {
-      const r = await fetch('/api/users'); if (r.ok) this.users = await r.json();
-    },
-
     openTenantForm(t) {
-      this.tenantForm = t ? { ...t, open: true, err: '' } : { open: true, id: null, slug: '', name: '', plan_minutes_quota: 0, plan_calls_max: 0, plan_extensions_max: 0, concurrent_max: 0, err: '' };
-    },
-
-    async submitTenant() {
-      this.tenantForm.err = '';
-      const url = this.tenantForm.id ? `/api/tenants/${this.tenantForm.id}` : '/api/tenants';
-      const method = this.tenantForm.id ? 'PUT' : 'POST';
-      const r = await fetch(url, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(this.tenantForm) });
-      if (!r.ok) { this.tenantForm.err = (await r.json()).error || 'error'; return; }
-      this.tenantForm.open = false;
-      await this.refreshTenants();
-    },
-
-    async openTenantDetail(t) {
-      this.current = t;
-      this.view = 'detail';
-      this.editingWebhook = false;
-      this.webhookForm = {
-        url: t.webhook_url || '', secret: t.webhook_secret || '',
-        eventsCSV: (t.webhook_events || []).join(', ')
+      this.tenantForm = t ? Object.assign({}, t) : {
+        slug:'', name:'', plan_minutes_quota:0, plan_calls_max:0,
+        plan_extensions_max:0, concurrent_max:0,
       };
-      await Promise.all([
-        fetch(`/api/tenants/${t.id}/cdr`).then(r => r.json()).then(x => this.cdrs = x),
-        fetch(`/api/tenants/${t.id}/extensions`).then(r => r.json()).then(x => this.exts = x),
-        fetch(`/api/tenants/${t.id}/dids`).then(r => r.json()).then(x => this.dids = x),
-        fetch(`/api/tenants/${t.id}/webhook/log`).then(r => r.json()).then(x => this.webhookLog = x),
-        fetch(`/api/tenants/${t.id}`).then(r => r.json()).then(x => this.current = x)
-      ]);
+    },
+    async saveTenant() {
+      const t = this.tenantForm; this.tenantForm = null;
+      try {
+        if (t.id) {
+          await api('api/tenants/' + t.id, {method:'PUT', body: JSON.stringify(t)});
+        } else {
+          await api('api/tenants', {method:'POST', body: JSON.stringify(t)});
+        }
+        this.loadTenants();
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async openTenant(t) {
+      this.detail = Object.assign({ tab:'overview' }, t);
+      // Fetch domains for the ext form.
+      try {
+        const exts = await api('api/tenants/' + t.id + '/extensions');
+        this.detail.domains = [...new Set(exts.map(e => e.domain))];
+      } catch(e){}
+      this.view = 'tenant-detail';
+      this.tabChanged();
+    },
+    async tabChanged() {
+      const id = this.detail.id, tab = this.detail.tab;
+      if (tab==='extensions') {
+        this.extensions = await api('api/tenants/' + id + '/extensions');
+        this.dids = await api('api/tenants/' + id + '/dids');
+      }
+      if (tab==='dids') { this.dids = await api('api/tenants/' + id + '/dids'); }
+      if (tab==='cdr') { this.cdr = await api('api/tenants/' + id + '/cdr'); }
+      if (tab==='webhook') {
+        this.webhook = await api('api/tenants/' + id + '/webhook');
+        this.webhookLog = await api('api/tenants/' + id + '/webhook/log');
+      }
+    },
+    async setTenantStatus(status) {
+      try { await api('api/tenants/' + this.detail.id, {method:'PUT', body: JSON.stringify(Object.assign({}, this.detail, {status}))}); this.detail.status = status; }
+      catch(e){ alert(e.message); }
+    },
+    async archiveTenant() {
+      if (!confirm('Archive tenant này?')) return;
+      try { await api('api/tenants/' + this.detail.id, {method:'DELETE'}); this.view='tenants'; this.loadTenants(); }
+      catch(e){ alert(e.message); }
+    },
+    openExtForm(e) {
+      this.extForm = e ? Object.assign({}, e) : {
+        ext:'', domain_name: (this.detail.domains || [''])[0], caller_id_name:'',
+        description:'', outbound_did_id: null, enabled: true,
+      };
+    },
+    async saveExt() {
+      const e = this.extForm; this.extForm = null;
+      try {
+        if (e.id) {
+          await api('api/tenants/' + this.detail.id + '/extensions/' + e.id,
+                   {method:'PUT', body: JSON.stringify(e)});
+        } else {
+          const r = await api('api/tenants/' + this.detail.id + '/extensions',
+                             {method:'POST', body: JSON.stringify(e)});
+          if (r.password) alert('Ext ' + r.ext + ' tạo xong.\nSIP password (ghi lại NGAY, chỉ hiện 1 lần):\n' + r.password);
+        }
+        this.tabChanged();
+      } catch(err) { alert(err.message); }
+    },
+    async resetExtPassword(e) {
+      if (!confirm('Reset mật khẩu SIP cho ' + e.ext + '?')) return;
+      try {
+        const r = await api('api/tenants/' + this.detail.id + '/extensions/' + e.id + '/password', {method:'POST'});
+        alert('Mật khẩu mới cho ' + e.ext + ':\n' + r.password + '\n\n' + (r.note || ''));
+      } catch(err) { alert(err.message); }
+    },
+    async deleteExtension(e) {
+      if (!confirm('Xoá extension ' + e.ext + '?')) return;
+      try { await api('api/tenants/' + this.detail.id + '/extensions/' + e.id, {method:'DELETE'}); this.tabChanged(); }
+      catch(err){ alert(err.message); }
+    },
+    async assignDID(d) {
+      const ext = prompt('Gán ' + d.number + ' tới ext nào? (ví dụ 1099)');
+      if (!ext) return;
+      try {
+        await api('api/tenants/' + this.detail.id + '/dids/' + d.id + '/assign',
+                 {method:'POST', body: JSON.stringify({to_ext: ext})});
+        alert('OK — nhớ restart custompbx-host để FS nạp dialplan mới.');
+      } catch(e){ alert(e.message); }
+    },
+    openDIDForm() {
+      const number = prompt('Nhập DID (số điện thoại):');
+      if (!number) return;
+      api('api/tenants/' + this.detail.id + '/dids', {
+        method:'POST', body: JSON.stringify({number, direction:'both', description:''}),
+      }).then(() => this.tabChanged()).catch(e => alert(e.message));
     },
 
     async saveWebhook() {
-      const payload = {
-        webhook_url: this.webhookForm.url,
-        webhook_secret: this.webhookForm.secret,
-        webhook_events: this.webhookForm.eventsCSV.split(',').map(s => s.trim()).filter(Boolean)
-      };
-      const r = await fetch(`/api/tenants/${this.current.id}/webhook`, {
-        method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload)
-      });
-      if (r.ok) { this.editingWebhook = false; await this.openTenantDetail(this.current); }
+      try { await api('api/tenants/' + this.detail.id + '/webhook',
+        {method:'PUT', body: JSON.stringify(this.webhook)}); alert('Saved'); }
+      catch(e){ alert(e.message); }
     },
-
     async testWebhook() {
-      await fetch(`/api/tenants/${this.current.id}/webhook/test`, { method: 'POST' });
-      setTimeout(() => this.openTenantDetail(this.current), 1500);
+      try { await api('api/tenants/' + this.detail.id + '/webhook/test', {method:'POST'}); alert('Queued'); }
+      catch(e){ alert(e.message); }
     },
 
-    async addDID() {
-      await fetch(`/api/tenants/${this.current.id}/dids`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(this.didForm)
-      });
-      this.didForm = { number: '', direction: 'both', description: '' };
-      await this.openTenantDetail(this.current);
+    exportCDR() {
+      const rows = this.cdr.length ? this.cdr : [];
+      const header = ['uuid','start','answer','direction','duration','billsec','caller','destination','hangup'];
+      const lines = [header.join(',')];
+      rows.forEach(c => lines.push([c.uuid, c.start, c.answer, c.direction, c.duration, c.billsec,
+        c.caller_num||'', c.destination||'', c.hangup].join(',')));
+      const blob = new Blob([lines.join('\n')], {type:'text/csv'});
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+      a.download = 'cdr.csv'; a.click();
     },
 
-    downloadCDRs() {
-      const header = ['start', 'direction', 'caller_num', 'destination', 'duration', 'billsec', 'hangup'];
-      const rows = [header.join(',')].concat(this.cdrs.map(c => [
-        new Date(c.start * 1000).toISOString(), c.direction, c.caller_num, c.destination, c.duration, c.billsec, c.hangup
-      ].map(v => JSON.stringify(v ?? '')).join(',')));
-      const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `cdr-${this.current.slug}-${new Date().toISOString().slice(0, 10)}.csv`;
-      a.click();
+    // ----- DASHBOARD -----
+    async loadDash() {
+      let url;
+      if (this.dash.tenantID) url = 'api/tenants/' + this.dash.tenantID + '/dashboard?days=' + this.dash.range;
+      else if (this.me.role === 'superadmin') url = 'api/dashboard?days=' + this.dash.range;
+      else return;
+      try {
+        this.dash.data = await api(url);
+        this.$nextTick(() => this.renderCharts());
+      } catch(e){}
+    },
+    renderCharts() {
+      if (!this.dash.data) return;
+      const d = this.dash.data;
+      this.destroyCharts();
+      const byday = document.getElementById('chart-byday');
+      if (byday) {
+        this.chartCache.byday = new Chart(byday, { type:'bar', data: {
+          labels: (d.by_day||[]).map(x=>x.day),
+          datasets: [
+            {label:'Cuộc gọi', data: (d.by_day||[]).map(x=>x.calls), backgroundColor:'#0ea5e9'},
+            {label:'Trả lời',  data: (d.by_day||[]).map(x=>x.answered), backgroundColor:'#22c55e'},
+          ]
+        }, options:{maintainAspectRatio:false}});
+      }
+      const byhour = document.getElementById('chart-byhour');
+      if (byhour) {
+        this.chartCache.byhour = new Chart(byhour, { type:'line', data: {
+          labels: Array.from({length:24}, (_,i)=>String(i).padStart(2,'0')),
+          datasets: [{ label:'Cuộc', fill:true, tension:.2,
+            data: Array.from({length:24}, (_,i)=> ((d.by_hour||[]).find(x=>x.hour===i)||{}).calls || 0 ),
+            backgroundColor:'rgba(14,165,233,.2)', borderColor:'#0ea5e9'}]
+        }, options:{maintainAspectRatio:false, plugins:{legend:{display:false}}}});
+      }
+      const bh = document.getElementById('chart-byhangup');
+      if (bh) {
+        this.chartCache.bh = new Chart(bh, { type:'doughnut', data: {
+          labels: (d.by_hangup||[]).map(x=>x.cause),
+          datasets: [{ data:(d.by_hangup||[]).map(x=>x.calls),
+            backgroundColor:['#0ea5e9','#22c55e','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#84cc16','#f97316','#64748b','#6366f1'] }]
+        }, options:{maintainAspectRatio:false}});
+      }
+    },
+    destroyCharts() { Object.values(this.chartCache).forEach(c=>c&&c.destroy&&c.destroy()); this.chartCache = {}; },
+
+    // ----- ADMIN USERS -----
+    openUserForm() {
+      this.userForm = {username:'', password:'', display_name:'',
+        role: this.me.role==='superadmin' ? 'tenant_admin' : 'supervisor',
+        tenant_id: this.me.tenant_id || null};
+      this.loadAdminUsers();
+    },
+    async loadAdminUsers() {
+      try { this.adminUsers = await api('api/admin-users'); } catch(e){}
+    },
+    async saveUser() {
+      const u = this.userForm; this.userForm = null;
+      try {
+        await api('api/admin-users', {method:'POST', body: JSON.stringify(u)});
+        this.loadAdminUsers();
+      } catch(e){ alert(e.message); }
+    },
+    async resetUserPassword(u) {
+      const p = prompt('Mật khẩu mới cho ' + u.username + ' (≥8 ký tự):');
+      if (!p) return;
+      try { await api('api/admin-users/' + u.id + '/password',
+        {method:'POST', body: JSON.stringify({new_password:p})});
+        alert('OK. Người này sẽ phải đổi mật khẩu lần đăng nhập tiếp theo.');
+      } catch(e){ alert(e.message); }
+    },
+    async toggleUser(u) {
+      try { await api('api/admin-users/' + u.id + '/enabled',
+        {method:'PUT', body: JSON.stringify({enabled: !u.enabled})});
+        this.loadAdminUsers();
+      } catch(e){ alert(e.message); }
+    },
+    async deleteUser(u) {
+      if (!confirm('Xoá ' + u.username + '?')) return;
+      try { await api('api/admin-users/' + u.id, {method:'DELETE'}); this.loadAdminUsers(); }
+      catch(e){ alert(e.message); }
     },
 
-    openUserForm() { this.userForm = { open: true, username: '', password: '', display_name: '', role: 'tenant_admin', tenant_id: (this.tenants[0] || {}).id, err: '' }; },
+    // ----- AUDIT -----
+    async loadAudit() { try { this.audit = await api('api/audit?limit=200'); } catch(e){} },
 
-    grafanaURL() {
-      // superadmin sees the dashboard without a tenant filter; tenant_admin is
-      // pinned to their own slug through the template variable so every panel
-      // row-filters server-side. The auth.proxy header is still the real gate.
-      const base = '/grafana/d/tenant-overview/tenant-overview?kiosk';
-      return this.me && this.me.tenant_slug ? base + '&var-tenant=' + encodeURIComponent(this.me.tenant_slug) : base;
+    // ----- OWN PASSWORD -----
+    async changeOwnPassword() {
+      this.pwd.msg = '';
+      if (this.pwd.new1 !== this.pwd.new2) { this.pwd.msg = 'Mật khẩu mới không khớp'; return; }
+      if (this.pwd.new1.length < 8) { this.pwd.msg = 'Cần ≥8 ký tự'; return; }
+      try {
+        await api('api/me/password', {method:'POST', body: JSON.stringify({old_password: this.pwd.old, new_password: this.pwd.new1})});
+        this.pwd = {old:'', new1:'', new2:'', msg:'Đổi xong. Mọi phiên khác đã bị đăng xuất.'};
+      } catch(e){ this.pwd.msg = e.message; }
     },
 
-    async submitUser() {
-      this.userForm.err = '';
-      const payload = { ...this.userForm };
-      if (payload.role === 'superadmin') payload.tenant_id = null;
-      const r = await fetch('/api/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
-      if (!r.ok) { this.userForm.err = (await r.json()).error || 'error'; return; }
-      this.userForm.open = false;
-      await this.refreshUsers();
-    }
+    // triggers when view changes
+    $watch: null,
   };
 }
+
+
+// ---------- Portal SPA ----------
+function portalApp() {
+  return {
+    me: null, view: 'history',
+    loginForm: {user:'', password:''}, loginErr: '',
+    cdr: [], histDays: 7,
+    directory: [], myDIDs: [],
+    state: { dnd:false, cfwd_mode:'none', cfwd_number:'', preferred_outbound_did: null },
+    stateMsg: '',
+    pwd: { old:'', new1:'', new2:'', msg:'' },
+
+    async init() {
+      try {
+        this.me = await api('api/portal/me');
+        this.loadCDR(); this.loadDir(); this.loadDIDs();
+        this.state = {
+          dnd: this.me.dnd, cfwd_mode: this.me.cfwd_mode,
+          cfwd_number: this.me.cfwd_number || '',
+          preferred_outbound_did: this.me.preferred_outbound_did,
+        };
+        if (this.me.must_change_password) this.view = 'password';
+      } catch(e){}
+    },
+    async login() {
+      this.loginErr = '';
+      let user = this.loginForm.user, domain = '';
+      if (user.includes('@')) { const p = user.split('@'); user = p[0]; domain = p[1]; }
+      try {
+        await api('api/portal/login', {method:'POST', body: JSON.stringify({ext:user, domain, password: this.loginForm.password})});
+        this.init();
+      } catch(e){ this.loginErr = e.message; }
+    },
+    async logout() { try { await api('api/portal/logout', {method:'POST'}); } catch(e){} this.me=null; },
+    async loadCDR() { try { this.cdr = await api('api/portal/cdr?days=' + this.histDays); } catch(e){} },
+    async loadDir() { try { this.directory = await api('api/portal/directory'); } catch(e){} },
+    async loadDIDs() { try { this.myDIDs = await api('api/portal/dids'); } catch(e){} },
+    async saveState() {
+      this.stateMsg = '';
+      try { await api('api/portal/state', {method:'PUT', body: JSON.stringify(this.state)});
+        this.stateMsg = 'Đã lưu.'; }
+      catch(e){ this.stateMsg = e.message; }
+    },
+    async changePassword() {
+      this.pwd.msg = '';
+      if (this.pwd.new1 !== this.pwd.new2) { this.pwd.msg = 'Không khớp'; return; }
+      if (this.pwd.new1.length < 8) { this.pwd.msg = 'Cần ≥8 ký tự'; return; }
+      try {
+        const r = await api('api/portal/password',
+          {method:'POST', body: JSON.stringify({old_password: this.pwd.old, new_password: this.pwd.new1})});
+        this.pwd = {old:'', new1:'', new2:'', msg: r.warning || 'Đổi xong'};
+        this.me.must_change_password = false;
+      } catch(e){ this.pwd.msg = e.message; }
+    },
+  };
+}
+
 </script>
 </body>
 </html>

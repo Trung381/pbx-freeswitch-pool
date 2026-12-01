@@ -123,3 +123,133 @@ GET    /api/dids
 cd deployment/phase2c/tenant-admin-api
 go test ./...
 ```
+## Phase 2d — admin user mgmt, extension CRUD, dashboard, end-user portal
+
+Phase 2d adds the people-and-numbers side of multi-tenancy on top of Phase 2c:
+
+| Deliverable | Where |
+|---|---|
+| Schema: `audit_log`, `ext_portal_state`, lockout columns, hangup-cause rollup | `deployment/phase2c/07_phase2d.sql` |
+| Change-own + reset admin passwords, enable/disable/delete, brute-force lockout | `tenant-admin-api/admin_users.go` |
+| Audit log viewer + writer (every write + logins) | `tenant-admin-api/audit.go` |
+| Extension CRUD, SIP password reset, caller-id, outbound DID, DID→ext inbound dialplan | `tenant-admin-api/extensions.go` |
+| Rich dashboard (date range, hourly, hangup cause, top ext, quota %, Chart.js) | `tenant-admin-api/dashboard.go` |
+| End-user portal (login by ext@domain + SIP password, CDR, DND, CFWD, caller-id pick, change SIP password) | `tenant-admin-api/portal.go` |
+| Role matrix helper + protected-ext check | `tenant-admin-api/supervisor.go` |
+| Expanded Alpine SPA + Chart.js (same file, admin + portal dual-mode) | `tenant-admin-api/web/index.html` |
+| Go unit tests: role write gate, protected ext, pwd generator, date range | `tenant-admin-api/main_test.go` |
+
+### Roles (enforced in BE)
+
+| Role           | Sees                                            | May write                                                    |
+|----------------|-------------------------------------------------|--------------------------------------------------------------|
+| `superadmin`   | every tenant, every user                        | tenants, DIDs, dialplan inbound, admin users (any)           |
+| `tenant_admin` | own tenant only                                 | extensions, webhook, assign DID, admin users within tenant   |
+| `supervisor`   | own tenant only, read-only                      | — (reads dashboard / CDR / audit of own tenant)              |
+| `user`         | own extension only (via `/portal/`)             | own DND/CFWD/outbound CLI, own SIP password                  |
+
+Cross-tenant access from `tenant_admin` and `supervisor` is blocked with 403 in
+`handleTenantsItem`/`adminUserCheckScope`, regardless of what the SPA renders.
+The SPA only hides what the API would refuse.
+
+### Login lockout
+
+Admin login: 5 failed attempts → lock for 15 min, cleared on a successful
+login or a password reset. Portal login: same ladder but tracked per ext in
+`ext_portal_state`.
+
+### Extension lifecycle
+
+- Create: writes `directory_domain_users` + `directory_domain_user_parameters.password` +
+  `directory_domain_user_variables.user_context=default` + `ext_portal_state`.
+  Response includes the freshly-generated SIP password — shown ONCE.
+- Update: description, caller-id, outbound DID (preferred CLI), enabled, plus
+  DND / call-forward via the same endpoint.
+- Reset password: writes a fresh random 16-char password; miPhone / device must
+  re-register.
+- Delete: cascades the portal state, parameters and variables. Default-tenant
+  extensions `1001`-`1004`, `1098`, `1099` are refused (409).
+- plan_extensions_max quota enforced on create (0 = unlimited).
+
+After any create/update/delete, FreeSWITCH only picks it up at the next
+directory cache reload — the API response carries a reminder to run
+`docker restart custompbx-host` at a safe time.
+
+### DID → Extension inbound
+
+`POST /api/tenants/:id/dids/:did_id/assign {"to_ext": "1099"}` creates (or
+replaces) an `inbound_<DID>` extension in the `public` context that transfers
+to the target ext — same shape as the hand-written `inbound_02899962638`.
+
+### Audit log
+
+Every write mutation and every login (success / fail / locked / unknown user)
+writes a row. Superadmin sees the whole table; tenant_admin sees only their
+tenant. Details (role, old value, etc.) live in a jsonb column.
+
+### End-user portal
+
+`https://td1.tekomi.vn/pbx-admin/portal/` — a self-contained Alpine page that
+authenticates against the ext's SIP password (`directory_domain_user_parameters
+.name='password'`). First successful login seeds a shadow `tenant_users` row
+with `role='user'` and a session cookie (`tadm_portal_sid`) distinct from the
+admin cookie (`tadm_sid`). Portal cookies cannot reach admin endpoints and
+vice versa.
+
+Portal pages: call history, settings (DND / call forward / outbound caller-id
+picker), internal directory, change SIP password. A user whose stored
+password is `1234`, `0000` or equal to their own ext name is seeded with
+`must_change_password=true` and the SPA forces the password-change screen.
+
+### Dashboard
+
+`GET /api/tenants/:id/dashboard?days=<today|7|30|90|all>` (tenant_admin pinned
+to own tenant) and `GET /api/dashboard?days=…` (superadmin, global view)
+return in one round-trip: totals, ASR, in-flight calls, hourly / daily /
+hangup-cause / top-ext breakdowns, quota %. The SPA renders them with
+Chart.js 4.4.3 (cdnjs, pinned version).
+
+A `noise` block shows up for superadmin when there are PSTN-scanner traffic
+hits on the default tenant (`NO_ROUTE_DESTINATION` at tenant_id=1) — the
+parent session flagged that this was swamping the real numbers.
+
+### Not shipped in Phase 2d (follow-up PRs)
+
+- Supervisor live-channels view against FS ESL (`show channels`) — the
+  observability refactor on `main` already touches ESL, so we leave it there.
+- Listen / whisper / barge for supervisor.
+- Resource-level RBAC inside the legacy Angular `src/cweb-app`.
+- `/cweb/` lock-down (the parent-session tag `G` task). We did not touch
+  nginx for `/cweb/`: locking it safely requires auth_request wiring around
+  the websocket + custompbx API surface, and a bad config would break the
+  running miPhone registrations and the parent's active observability work.
+  Documented here as deferred; recommended approach is an nginx `auth_request`
+  against `/pbx-admin/api/me` (restricted to `role=superadmin`) in a second PR
+  with its own rollback drill.
+- Live WS push of usage counters — the dashboard polls on demand.
+
+### Tests
+
+```
+cd deployment/phase2c/tenant-admin-api
+docker run --rm --network=host -v $PWD:/src -w /src golang:1.22-alpine \
+    sh -c 'go mod tidy && go test ./... && go vet ./...'
+```
+
+### Build & deploy on the VPS
+
+Build must use `--network=host` because the default bridge can't reach
+`proxy.golang.org`:
+
+```
+docker build --network=host -t tenant-admin-api:phase2d \
+    deployment/phase2c/tenant-admin-api
+docker stop tenant-admin-api && docker rm tenant-admin-api
+docker run -d --name tenant-admin-api --restart always \
+    --network local_network -p 127.0.0.1:8088:8088 \
+    -e DATABASE_URL='postgres://custompbx:custompbx@postgres-host:5432/custompbx?sslmode=disable' \
+    tenant-admin-api:phase2d
+```
+
+nginx config on `/pbx-admin/` already proxies to `127.0.0.1:8088` with the
+login rate-limit; nothing to change in nginx for Phase 2d.
