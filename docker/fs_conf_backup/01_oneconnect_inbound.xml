@@ -1,0 +1,11 @@
+<include>
+  <extension name="oneconnect_inbound">
+    <!-- Inbound traffic from ONECONNECT IP -->
+    <condition field="${network_addr}" expression="^125\.212\.225\.105$"/>
+    <condition field="destination_number" expression="^(.*)$">
+      <action application="set" data="domain_name=$${domain}"/>
+      <action application="set" data="hangup_after_bridge=true"/>
+      <action application="transfer" data="$1 XML default"/>
+    </condition>
+  </extension>
+</include>

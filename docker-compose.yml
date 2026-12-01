@@ -1,6 +1,7 @@
 volumes:
   freeswitch-recordings:
   minio-data:
+  postgres-data:
   fsdata:
     driver_opts:
       type: none
@@ -20,7 +21,7 @@ services:
   minio:
     # Pin the multi-architecture image digest: deploys must not change merely
     # because an upstream `latest` tag moves.
-    image: minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+    image: minio/minio:migrated
     command: server /data --address :9000 --console-address :9001
     restart: always
     environment:
@@ -34,7 +35,7 @@ services:
       - no-new-privileges:true
 
   minio-init:
-    image: minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
+    image: minio/mc:migrated
     restart: "no"
     depends_on:
       minio:
@@ -68,7 +69,7 @@ services:
       POSTGRES_PASSWORD: custompbx
       POSTGRES_DB: custompbx
     volumes:
-      - /var/lib/postgresql/data
+      - postgres-data:/var/lib/postgresql/data
       - ./docker/init.sql:/docker-entrypoint-initdb.d/init.sql
     networks:
       - local_network
@@ -85,7 +86,7 @@ services:
       - /bin/sh
       - -ec
       - |
-        sed -i 's|<!--<param name="multiple-registrations" value="contact"/>-->|<param name="multiple-registrations" value="contact"/>|' /etc/freeswitch/sip_profiles/internal.xml
+        cp /seed/vars.xml /etc/freeswitch/vars.xml && sed -i 's|<!--<param name="multiple-registrations" value="contact"/>-->|<param name="multiple-registrations" value="contact"/>|' /etc/freeswitch/sip_profiles/internal.xml
         exec freeswitch -nonat
     depends_on:
       custompbx:
@@ -116,7 +117,7 @@ services:
       # raw mod_cdr_pg_csv writer.
       - ./docker/fs_conf/modules.conf.xml:/etc/freeswitch/autoload_configs/modules.conf.xml:ro
       - ./docker/fs_conf/switch.conf.xml:/etc/freeswitch/autoload_configs/switch.conf.xml:ro
-      - ./docker/fs_override/vars.xml:/etc/freeswitch/vars.xml
+      - ./docker/fs_override/vars.xml:/seed/vars.xml:ro
       - ./docker/fs_override/external.xml:/etc/freeswitch/sip_profiles/external.xml
     networks:
       - local_network
@@ -140,6 +141,9 @@ services:
       PBX_CALL_WEBHOOK_SECRET: ${PBX_CALL_WEBHOOK_SECRET:-}
       PBX_CALL_WEBHOOK_PBX_ID: ${PBX_CALL_WEBHOOK_PBX_ID:-td1}
       PBX_CALL_WEBHOOK_SIP_DOMAIN: ${PBX_CALL_WEBHOOK_SIP_DOMAIN:-td1.tekomi.vn}
+      PBX_CALL_WEBHOOK_INBOX_BY_EXTENSION: ${PBX_CALL_WEBHOOK_INBOX_BY_EXTENSION:-}
+      CUSTOMPBX_OTEL_ENDPOINT: ${CUSTOMPBX_OTEL_ENDPOINT:-}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-1.0}
       PBX_TURN_SHARED_SECRET: ${PBX_TURN_SHARED_SECRET:-}
       PBX_TURN_EXTERNAL_IP: ${PBX_TURN_EXTERNAL_IP:-}
       PBX_TURN_REALM: ${PBX_TURN_REALM:-td1.tekomi.vn}

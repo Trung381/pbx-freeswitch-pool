@@ -27,11 +27,14 @@ docker/config.json
 *.env
 *.env.*
 !.env.example
+!deployment/firewall/sip-allowlist.env.example
 *.key
 *.pem
 *.crt
 *.p12
 *.pfx
+/deployment/wireguard/*.conf
+/deployment/wireguard/clients/
 *.tar
 *.tar.gz
 *.tgz
@@ -45,3 +48,7 @@ coverage/
 *.dump
 *.sql
 src/custompbx/cweb/cweb.go
+
+# DB snapshots and sensitive backups
+/backups/
+*.sql.gz
