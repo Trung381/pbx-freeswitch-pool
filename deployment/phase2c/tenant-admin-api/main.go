@@ -100,6 +100,8 @@ func main() {
 	mux.HandleFunc("/api/audit", s.needAuth(s.handleAuditList))
 	mux.HandleFunc("/api/dids", s.needAuth(s.handleDIDs))
 	mux.HandleFunc("/api/dashboard", s.needAuth(s.handleGlobalDashboard))
+	// Phase 2h — recording cross-tenant dashboard (superadmin).
+	mux.HandleFunc("/api/recording-usage", s.needAuth(s.handleRecordingUsage))
 	// Phase 2e handled inside handleTenantsItem subroutes:
 	//   /api/tenants/:id/trunks(/...), /dialplan(/...), /limits,
 	//   /outbound-rules
@@ -112,11 +114,15 @@ func main() {
 	mux.HandleFunc("/api/portal/state", s.needPortalAuth(s.handlePortalState))
 	mux.HandleFunc("/api/portal/directory", s.needPortalAuth(s.handlePortalDirectory))
 	mux.HandleFunc("/api/portal/dids", s.needPortalAuth(s.handlePortalDIDs))
+	// Phase 2h — portal: list / stream own-ext recordings.
+	mux.HandleFunc("/api/portal/recordings", s.needPortalAuth(s.handlePortalRecordings))
+	mux.HandleFunc("/api/portal/recordings/", s.needPortalAuth(s.handlePortalRecordingItem))
 
 	addr := envDefault("LISTEN_ADDR", ":8088")
 	log.Printf("tenant-admin-api listening on %s (dev=%v)", addr, s.devMode)
 	go s.sessionSweeper(ctx)
 	go s.usageRoller(ctx)
+	go s.recordingSweeper(ctx)
 	if err := http.ListenAndServe(addr, logging(mux)); err != nil {
 		log.Fatal(err)
 	}
@@ -417,6 +423,12 @@ type tenantRow struct {
 	CallsToday         int      `json:"calls_today"`
 	ConcurrentNow      int      `json:"concurrent_now"`
 	ExtensionsCount    int      `json:"extensions_count"`
+	// Phase 2h additions. Nil-safe (always set by DEFAULT in schema).
+	RecordingEnabled       bool   `json:"recording_enabled"`
+	RecordingQuotaBytes    int64  `json:"recording_quota_bytes"`
+	RecordingRetentionDays int    `json:"recording_retention_days"`
+	RecordingOverflow      string `json:"recording_overflow"`
+	CDRRetentionDays       int    `json:"cdr_retention_days"`
 }
 
 func (s *server) handleTenants(w http.ResponseWriter, r *http.Request) {
@@ -456,7 +468,10 @@ func (s *server) listTenants(w http.ResponseWriter, r *http.Request, se *session
 		if err := rows.Scan(&t.ID, &t.Slug, &t.Name, &t.Status,
 			&t.PlanMinutesQuota, &t.PlanCallsMax, &t.PlanExtensionsMax, &t.ConcurrentMax,
 			&t.WebhookURL, &secret, &t.WebhookEvents,
-			&t.MinutesUsedToday, &t.CallsToday, &t.ConcurrentNow, &t.ExtensionsCount); err != nil {
+			&t.MinutesUsedToday, &t.CallsToday, &t.ConcurrentNow, &t.ExtensionsCount,
+			&t.RecordingEnabled, &t.RecordingQuotaBytes,
+			&t.RecordingRetentionDays, &t.RecordingOverflow,
+			&t.CDRRetentionDays); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -479,7 +494,10 @@ const tenantListQuery = `
 	       COALESCE(m.calls_in_flight_estimate, 0)::int,
 	       (SELECT count(*)::int FROM directory_domain_users du
 	          JOIN directory_domains d ON d.id = du.parent_id
-	          WHERE d.tenant_id = t.id)
+	          WHERE d.tenant_id = t.id),
+	       t.recording_enabled, t.recording_quota_bytes,
+	       t.recording_retention_days, t.recording_overflow,
+	       t.cdr_retention_days
 	FROM tenants t
 	LEFT JOIN tenant_call_metrics m ON m.id = t.id
 `
@@ -595,6 +613,10 @@ func (s *server) handleTenantsItem(w http.ResponseWriter, r *http.Request) {
 		s.tenantTrunksCRUD(w, r, tenantID, se, parts[2:])
 	case "media":
 		s.handleMedia(w, r, tenantID, se, parts[2:])
+	case "recordings":
+		s.handleRecordings(w, r, tenantID, se, parts[2:])
+	case "recording-settings":
+		s.handleRecordingSettings(w, r, tenantID, se)
 	case "dialplan":
 		s.handleTemplates(w, r, tenantID, se, parts[2:])
 	case "limits":
@@ -626,7 +648,10 @@ func (s *server) tenantItem(w http.ResponseWriter, r *http.Request, id int, se *
 		if err := row.Scan(&t.ID, &t.Slug, &t.Name, &t.Status,
 			&t.PlanMinutesQuota, &t.PlanCallsMax, &t.PlanExtensionsMax, &t.ConcurrentMax,
 			&t.WebhookURL, &secret, &t.WebhookEvents,
-			&t.MinutesUsedToday, &t.CallsToday, &t.ConcurrentNow, &t.ExtensionsCount); err != nil {
+			&t.MinutesUsedToday, &t.CallsToday, &t.ConcurrentNow, &t.ExtensionsCount,
+			&t.RecordingEnabled, &t.RecordingQuotaBytes,
+			&t.RecordingRetentionDays, &t.RecordingOverflow,
+			&t.CDRRetentionDays); err != nil {
 			writeErr(w, http.StatusNotFound, "not found")
 			return
 		}

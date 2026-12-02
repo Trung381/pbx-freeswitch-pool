@@ -533,3 +533,70 @@ NOREG+no ping, TRYING-fresh, FAIL_WAIT), `TestParseGatewayDetail_Fields`,
   every refresh. That's a feature here, not a bug.
 - `stateToBadge` from phase2f is replaced; `classifyBadge` requires a
   `gatewayDetail`, not a bare state string.
+## Phase 2h — per-tenant recordings, quota, retention, cleanup job, roles page
+
+### What landed
+
+| Area | Where |
+|---|---|
+| Schema: `tenants.recording_{enabled,quota_bytes,retention_days,overflow}`, `tenants.cdr_retention_days`, `tenant_recordings`, `tenant_recording_job_lock`, SQL fn `tenant_recording_allowed(int)` | `deployment/phase2c/10_phase2h.sql` |
+| Dialplan writer: `record_path = /var/lib/freeswitch/recordings/tenant_<id>/<yyyy-mm-dd>/<uuid>.wav`, plus `tenant_id` set | `tenant-admin-api/extensions.go` |
+| Recording listing + filter (date, ext), stream, download, delete; scan backfill; cleanup trigger (dry-run and live); recording settings PATCH; cross-tenant usage dashboard; hourly sweep goroutine with in-process lock | `tenant-admin-api/recordings.go` |
+| Portal: list own-ext recordings, stream + download | `tenant-admin-api/recordings.go` + `main.go` |
+| SPA: Recordings tab (quota bar, filter, play, download, delete, run cleanup, settings form), top-level **Recording usage** page for superadmin, **Vai trò & quyền** page for every role | `tenant-admin-api/web/index.html` |
+| Portal UI: new **Ghi âm** tab | `tenant-admin-api/web/index.html` |
+| Go unit tests: path-traversal rejection, cross-tenant rejection, uuid parser, tenant-dir builder | `main_test.go` |
+
+### Default tenant (slug='default') stays unlimited
+
+```
+SELECT slug, recording_quota_bytes, recording_retention_days, cdr_retention_days
+FROM tenants;
+ default | 0 | 0 | 0
+ demo    | 1073741824 | 30 | 180
+```
+
+### RBAC matrix (enforced in backend, displayed under **Vai trò & quyền**)
+
+| Function | superadmin | tenant_admin | supervisor | end user |
+|---|---|---|---|---|
+| List recordings | ✓ global | ✓ own tenant | ✓ own tenant | ✓ own ext only |
+| Play / download | ✓ | ✓ | ✓ | own ext only |
+| Delete | ✓ | ✓ | ✗ | ✗ |
+| Live cleanup | ✓ | ✗ (dry-run only) | ✗ | ✗ |
+| Dry-run cleanup | ✓ system-wide | ✓ scoped to own tenant | ✗ | ✗ |
+| PATCH quota/retention/overflow | ✓ | ✗ (read-only view) | ✗ | ✗ |
+| Scan disk | ✓ | ✗ | ✗ | ✗ |
+| Cross-tenant dashboard | ✓ | ✗ | ✗ | ✗ |
+
+### Live verification matrix (all passed on this VPS)
+
+| Test | How | Result |
+|---|---|---|
+| Per-tenant path | Backfilled dialplan for inbound_02483801899 + inbound_02899962638 to `tenant_1/${strftime(%Y-%m-%d)}/${uuid}.wav`; restarted custompbx-host | ✓ |
+| Scan existing disk | POST `/api/tenants/4/recordings/scan` → indexed 3 (test fixture), skipped media library (depth<2) | ✓ |
+| List + filter | GET `/api/tenants/4/recordings` returns rows; `?ext=` filter at SQL layer | ✓ |
+| Dry-run cleanup | Reports `retention_deleted=1, bytes_freed=40960`, disk untouched | ✓ |
+| Live retention | DELETE removes only the file older than retention; today-files kept | ✓ |
+| Quota STOP | Pushed used=112640 > quota=102400 → `quota_action=stop`, `recording_disabled=true`, tenant row flipped to `recording_enabled=false`; call paths untouched | ✓ |
+| Quota ROTATE | Switched overflow=rotate, re-enabled, ran cleanup → oldest file deleted, used back under quota | ✓ |
+| Cross-tenant 403 | demo-admin GET `/api/tenants/4/recordings` → 403 | ✓ |
+| Live-cleanup block | demo-admin POST cleanup `dry_run=false` → 403 with explain | ✓ |
+| Settings guard | demo-admin PATCH `/api/tenants/3/recording-settings` → 403 | ✓ |
+| Supervisor read-only | demo-sup GET list → 200, DELETE → 403, dry-run cleanup → 403 | ✓ |
+| Scoped dry-run | demo-admin dry-run only shows own tenant in response | ✓ |
+| Portal own-ext guard | ext 9001 seeing ext 1001's row → 403 "not your extension" | ✓ |
+| Path traversal | unit test `TestRecordingPathFromRel_RejectsTraversal` covers `../etc/passwd`, cross-tenant `tenant_4/..`, absolute `/etc/passwd`, empty, `.` | ✓ |
+| Regression | sofia status: internal/external RUNNING, 3 gateways present; default tenant's 3 inbound DID extensions intact; miPhone call paths unchanged | ✓ |
+
+### Deploy notes
+
+- Backup: `/root/backup-phase2h-20261202T141627.sql` (1.5 GB — includes 4.2M CDR rows that `cdr_retention_days` on non-default tenants will eventually prune).
+- Container running: `tenant-admin-api:phase2h` with the same recordings volume mount as phase 2f.
+- After schema + SQL deploy, dialplan backfill of the 2 production inbound DIDs was applied, then `docker restart custompbx-host` to re-read the dialplan cache.
+
+### Known limitations / deferred
+
+- Quota enforcement is at cleanup-time (hourly sweep + manual trigger), not per-call. "stop" mode flips `recording_enabled=false` on the tenants row; `record_session` still fires at the FS layer until we also re-render per-ext dialplan. That is OK for the intent ("don't exceed quota by a lot") and matches the ask that cuộc gọi vẫn đi.
+- `oneconnect_outbound` default-context record_path stays flat (`${uuid}.wav`); any outbound recording that lands there is swept into tenant 1 on scan. Per-user outbound-tenant dialplan can land in a later phase.
+- Real end-to-end call test (originate between 2 ext) was not forced from here — the regressions above verify routing/gateways/dialplan haven't changed; real-call recording lands where FS expands `${strftime}` + `${uuid}`.

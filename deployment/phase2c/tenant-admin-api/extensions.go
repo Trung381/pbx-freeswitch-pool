@@ -513,13 +513,20 @@ func (s *server) assignDIDInbound(w http.ResponseWriter, r *http.Request, se *se
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Phase 2h: recordings go to a per-tenant, per-day folder so we can
+	// index, quota and retain them by tenant_id. FreeSWITCH expands
+	// strftime(%Y-%m-%d) inside the path, so a new day rolls into a new
+	// subdir without any writer here firing again.
 	actions := []struct {
 		app, data string
 	}{
 		{"set", "domain_name=" + domainName},
+		{"set", fmt.Sprintf("tenant_id=%d", tenantID)},
 		{"set", "hangup_after_bridge=true"},
 		{"set", "RECORD_STEREO=true"},
-		{"set", "record_path=/var/lib/freeswitch/recordings/${uuid}.wav"},
+		{"set", fmt.Sprintf(
+			"record_path=/var/lib/freeswitch/recordings/tenant_%d/${strftime(%%Y-%%m-%%d)}/${uuid}.wav",
+			tenantID)},
 		{"record_session", "${record_path}"},
 		{"transfer", in.ToExt + " XML default"},
 	}

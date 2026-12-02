@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -498,5 +499,68 @@ func TestParseContentLength(t *testing.T) {
 	}
 	if parseContentLength("Content-Type: foo\n") != 0 {
 		t.Fail()
+	}
+}
+
+// ---------------- Phase 2h ----------------
+
+func TestRecordingPathFromRel_Safe(t *testing.T) {
+	os.Setenv("MEDIA_ROOT", "/tmp/rec-test-safe")
+	defer os.Unsetenv("MEDIA_ROOT")
+
+	// Legit: tenant 3 asking for its own file.
+	p, err := recordingPathFromRel(3, "tenant_3/2026-12-02/u.wav")
+	if err != nil || p != "/tmp/rec-test-safe/tenant_3/2026-12-02/u.wav" {
+		t.Fatalf("legit path: err=%v p=%q", err, p)
+	}
+}
+
+func TestRecordingPathFromRel_RejectsTraversal(t *testing.T) {
+	os.Setenv("MEDIA_ROOT", "/tmp/rec-test-trav")
+	defer os.Unsetenv("MEDIA_ROOT")
+
+	cases := []string{
+		"../etc/passwd",
+		"tenant_3/../tenant_4/u.wav",
+		"tenant_3/../../etc/passwd",
+		"/etc/passwd",
+		"tenant_3/sub/../../../etc/passwd",
+		"",
+		".",
+	}
+	for _, rel := range cases {
+		if _, err := recordingPathFromRel(3, rel); err == nil {
+			t.Errorf("expected rejection for %q", rel)
+		}
+	}
+}
+
+func TestRecordingPathFromRel_RejectsOtherTenant(t *testing.T) {
+	os.Setenv("MEDIA_ROOT", "/tmp/rec-test-other")
+	defer os.Unsetenv("MEDIA_ROOT")
+	// tenant 3 asking for tenant_4's file.
+	if _, err := recordingPathFromRel(3, "tenant_4/2026-12-02/u.wav"); err == nil {
+		t.Fatalf("tenant leak must be rejected")
+	}
+}
+
+func TestRecordingUUIDParsing(t *testing.T) {
+	m := recordingUUIDRe.FindString("20261201T082203_b4a198e3-1111-2222-3333-444455556666.wav")
+	if m != "b4a198e3-1111-2222-3333-444455556666" {
+		t.Fatalf("got %q", m)
+	}
+	m = recordingUUIDRe.FindString("nope_no_uuid_here.wav")
+	if m != "" {
+		t.Fatalf("expected no match, got %q", m)
+	}
+}
+
+func TestTenantRecordingDir(t *testing.T) {
+	os.Setenv("MEDIA_ROOT", "/var/lib/freeswitch/recordings")
+	defer os.Unsetenv("MEDIA_ROOT")
+	got := tenantRecordingDir(7)
+	want := "/var/lib/freeswitch/recordings/tenant_7"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
 	}
 }

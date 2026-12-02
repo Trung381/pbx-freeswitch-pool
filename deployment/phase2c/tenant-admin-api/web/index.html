@@ -262,7 +262,7 @@
                   </span>
                 </div>
                 <div class="border-b mb-4 text-sm flex gap-4 flex-wrap">
-                  <template x-for="tab in ['overview','extensions','dids','trunks','dialplan','media','limits','cdr','webhook']">
+                  <template x-for="tab in ['overview','extensions','dids','trunks','dialplan','media','recordings','limits','cdr','webhook']">
                     <button :class="detail.tab===tab ? 'border-b-2 border-slate-800 text-slate-800 font-medium pb-2' : 'text-slate-500 pb-2'"
                             @click="detail.tab=tab; tabChanged()" x-text="tab"></button>
                   </template>
@@ -625,6 +625,122 @@
                     Trong form IVR, nhập tên file (cột trái) vào ô "Greeting file".</p>
                 </div>
 
+                <!-- RECORDINGS -->
+                <div x-show="detail.tab==='recordings'">
+                  <div class="flex items-center gap-3 mb-3 flex-wrap">
+                    <h3 class="text-md font-medium">Ghi âm cuộc gọi</h3>
+                    <span class="text-xs"
+                          :class="rec.enabled ? 'text-green-700' : 'text-red-700'"
+                          x-text="rec.enabled ? 'ĐANG BẬT' : 'ĐANG TẮT (hết quota hoặc superadmin tắt)'"></span>
+                    <span class="text-xs text-slate-500 ml-auto">
+                      <template x-if="rec.quota_bytes > 0">
+                        <span x-text="'Đã dùng ' + humanBytes(rec.used_bytes) + ' / ' + humanBytes(rec.quota_bytes) + ' (' + Math.round((rec.used_bytes||0)*100/rec.quota_bytes) + '%)'"></span>
+                      </template>
+                      <template x-if="rec.quota_bytes === 0">
+                        <span x-text="'Đã dùng ' + humanBytes(rec.used_bytes) + ' • quota: không giới hạn'"></span>
+                      </template>
+                      <span x-text="' • Lưu ' + (rec.retention_days===0 ? 'mãi' : rec.retention_days + ' ngày') + ' • Overflow: ' + rec.overflow"></span>
+                    </span>
+                  </div>
+                  <template x-if="rec.quota_bytes > 0">
+                    <div class="quota-bar mb-3">
+                      <div :class="'quota-fill ' + barClass(Math.round((rec.used_bytes||0)*100/rec.quota_bytes))"
+                           :style="'width:' + Math.min(100, Math.round((rec.used_bytes||0)*100/rec.quota_bytes)) + '%'"></div>
+                    </div>
+                  </template>
+                  <div class="flex gap-2 text-xs mb-3 flex-wrap items-center">
+                    <label>Từ <input type="date" x-model="rec.from" class="border rounded p-1" @change="loadRecordings()"></label>
+                    <label>Đến <input type="date" x-model="rec.to" class="border rounded p-1" @change="loadRecordings()"></label>
+                    <label>Ext <input type="text" x-model="rec.ext" class="border rounded p-1 w-24" @change="loadRecordings()"></label>
+                    <button class="ghostbtn" @click="loadRecordings()">↻</button>
+                    <template x-if="canWrite()">
+                      <button class="ghostbtn" @click="runCleanup(true)">Thử dọn (dry-run)</button>
+                    </template>
+                    <template x-if="me.role==='superadmin'">
+                      <button class="danger" @click="if(confirm('Dọn ghi âm ngay? Hành động này xoá file thật.')) runCleanup(false)">Dọn ngay</button>
+                    </template>
+                    <template x-if="me.role==='superadmin'">
+                      <button class="ghostbtn" @click="openRecordingSettings()">Cấu hình quota/retention</button>
+                    </template>
+                  </div>
+                  <template x-if="rec.lastCleanup">
+                    <pre class="text-xs bg-slate-50 p-2 rounded mb-3 overflow-auto"
+                         x-text="JSON.stringify(rec.lastCleanup, null, 2)"></pre>
+                  </template>
+                  <table class="bg-white shadow rounded w-full text-sm">
+                    <thead class="bg-slate-100"><tr>
+                      <th class="p-2 text-left">Thời gian</th>
+                      <th class="p-2 text-left">Ext</th>
+                      <th class="p-2 text-left">Hướng</th>
+                      <th class="p-2 text-left">Từ → Đến</th>
+                      <th class="p-2 text-right">Phút</th>
+                      <th class="p-2 text-right">KB</th>
+                      <th class="p-2"></th>
+                    </tr></thead>
+                    <tbody>
+                      <template x-for="f in (rec.recordings||[])" :key="f.id">
+                        <tr class="border-t">
+                          <td class="p-2 text-xs whitespace-nowrap" x-text="new Date(f.recorded_at).toLocaleString('vi-VN')"></td>
+                          <td class="p-2 font-mono text-xs" x-text="f.ext_number || '—'"></td>
+                          <td class="p-2 text-xs" x-text="f.direction || '—'"></td>
+                          <td class="p-2 text-xs" x-text="(f.caller_num||'?') + ' → ' + (f.dest_num||'?')"></td>
+                          <td class="p-2 text-right" x-text="f.duration_s ? (f.duration_s/60).toFixed(1) : '—'"></td>
+                          <td class="p-2 text-right" x-text="Math.round(f.bytes/1024)"></td>
+                          <td class="p-2 text-right whitespace-nowrap">
+                            <audio controls preload="none"
+                                   :src="'api/tenants/' + detail.id + '/recordings/' + f.id"
+                                   style="height:28px;width:220px;vertical-align:middle"></audio>
+                            <a class="ghostbtn ml-1"
+                               :href="'api/tenants/' + detail.id + '/recordings/' + f.id"
+                               download>↓</a>
+                            <button x-show="canWrite()" class="ghostbtn text-red-600 ml-1"
+                                    @click="deleteRecording(f)">Xoá</button>
+                          </td>
+                        </tr>
+                      </template>
+                      <tr x-show="!(rec.recordings||[]).length">
+                        <td colspan="7" class="p-3 text-center text-xs text-slate-500">Không có ghi âm trong khoảng lọc.</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  <p class="text-xs text-slate-500 mt-2">
+                    File lưu tại <code class="bg-slate-100 px-1 rounded">/var/lib/freeswitch/recordings/tenant_&lt;id&gt;/&lt;yyyy-mm-dd&gt;/&lt;uuid&gt;.wav</code>.
+                    Superadmin có thể chạy quét lại ở <em>Dashboard → Recording usage</em>.
+                  </p>
+                </div>
+
+                <!-- RECORDING SETTINGS MODAL (superadmin only) -->
+                <div x-show="recSettings" class="fixed inset-0 bg-black/40 flex items-center justify-center" style="z-index:40" @click.self="recSettings=null">
+                  <template x-if="recSettings">
+                    <form class="bg-white rounded shadow p-4 w-96 space-y-2 text-sm" @submit.prevent="saveRecordingSettings()">
+                      <h3 class="text-md font-medium">Quota / retention ghi âm</h3>
+                      <label class="flex items-center gap-2">
+                        <input type="checkbox" x-model="recSettings.recording_enabled">
+                        Bật ghi âm cho tenant này
+                      </label>
+                      <label>Quota (MB, 0 = ∞)
+                        <input type="number" min="0" class="w-full border rounded p-1" x-model.number="recSettings._quota_mb">
+                      </label>
+                      <label>Retention ghi âm (ngày, 0 = giữ mãi)
+                        <input type="number" min="0" class="w-full border rounded p-1" x-model.number="recSettings.recording_retention_days">
+                      </label>
+                      <label>CDR retention (ngày, 0 = giữ mãi)
+                        <input type="number" min="0" class="w-full border rounded p-1" x-model.number="recSettings.cdr_retention_days">
+                      </label>
+                      <label>Khi vượt quota
+                        <select class="w-full border rounded p-1" x-model="recSettings.recording_overflow">
+                          <option value="stop">stop (tắt ghi âm, cuộc gọi vẫn đi)</option>
+                          <option value="rotate">rotate (xoá file cũ nhất)</option>
+                        </select>
+                      </label>
+                      <div class="flex justify-end gap-2 pt-2">
+                        <button type="button" class="ghostbtn" @click="recSettings=null">Huỷ</button>
+                        <button type="submit" class="primary">Lưu</button>
+                      </div>
+                    </form>
+                  </template>
+                </div>
+
                 <!-- LIMITS -->
                 <div x-show="detail.tab==='limits'">
                   <h3 class="text-md font-medium mb-3">Giới hạn &amp; chính sách outbound</h3>
@@ -811,6 +927,89 @@
             </table>
           </section>
 
+          <!-- Recording usage dashboard (superadmin only) -->
+          <section x-show="view === 'recUsage'">
+            <h2 class="text-xl font-semibold mb-3">Dung lượng ghi âm & media theo tenant</h2>
+            <p class="text-xs text-slate-500 mb-3">Tenant &gt;=80% quota được tô cam. Nhấn "Scan" để quét lại file trên đĩa.</p>
+            <div class="flex gap-2 mb-3">
+              <button class="ghostbtn" @click="loadRecUsage()">↻ Refresh</button>
+              <button class="ghostbtn" @click="scanAllRecordings()">Scan disk → DB</button>
+            </div>
+            <table class="bg-white shadow rounded w-full text-sm">
+              <thead class="bg-slate-100"><tr>
+                <th class="p-2 text-left">Tenant</th>
+                <th class="p-2">Enabled</th>
+                <th class="p-2 text-right">Recordings (files / dung lượng)</th>
+                <th class="p-2 text-right">Quota</th>
+                <th class="p-2 text-right">Media (files / dung lượng)</th>
+                <th class="p-2 text-right">Tổng</th>
+                <th class="p-2">Retention / Overflow / CDR</th>
+              </tr></thead>
+              <tbody>
+                <template x-for="u in (recUsage||[])" :key="u.id">
+                  <tr class="border-t" :class="u.quota_warn ? 'bg-amber-50' : ''">
+                    <td class="p-2"><span class="font-medium" x-text="u.name"></span> <span class="text-xs text-slate-500" x-text="'('+u.slug+')'"></span></td>
+                    <td class="p-2 text-center" x-text="u.recording_enabled ? '✓' : '✗'"></td>
+                    <td class="p-2 text-right" x-text="u.recording_files + ' / ' + humanBytes(u.recording_used_bytes)"></td>
+                    <td class="p-2 text-right" x-text="u.recording_quota_bytes===0 ? '∞' : humanBytes(u.recording_quota_bytes)"></td>
+                    <td class="p-2 text-right" x-text="u.media_files + ' / ' + humanBytes(u.media_used_bytes)"></td>
+                    <td class="p-2 text-right font-medium" x-text="humanBytes(u.total_bytes)"></td>
+                    <td class="p-2 text-xs"
+                        x-text="(u.recording_retention_days===0 ? 'mãi' : u.recording_retention_days+'d') + ' / ' + u.recording_overflow + ' / ' + (u.cdr_retention_days===0 ? 'mãi' : u.cdr_retention_days+'d')"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </section>
+
+          <!-- Roles & permissions -->
+          <section x-show="view === 'roles'">
+            <h2 class="text-xl font-semibold mb-3">Vai trò &amp; quyền</h2>
+            <p class="text-xs text-slate-500 mb-3">
+              Bảng dưới đây khớp 1:1 với RBAC trong backend (<code>roleAllowsWrite()</code> + per-handler guard).
+            </p>
+            <div class="bg-white rounded shadow p-4 mb-4 text-sm">
+              <h3 class="font-medium mb-2">Đăng nhập</h3>
+              <ul class="list-disc pl-5 space-y-1">
+                <li>Superadmin / Tenant admin / Supervisor: <a class="text-sky-600 underline" href="/pbx-admin/">/pbx-admin/</a></li>
+                <li>End-user (ext): <a class="text-sky-600 underline" href="/pbx-admin/portal/">/pbx-admin/portal/</a> — đăng nhập bằng <code>ext@domain</code> + mật khẩu SIP.</li>
+              </ul>
+            </div>
+            <div class="overflow-auto">
+              <table class="bg-white shadow rounded w-full text-xs">
+                <thead class="bg-slate-100">
+                  <tr>
+                    <th class="p-2 text-left">Chức năng</th>
+                    <th class="p-2">Superadmin</th>
+                    <th class="p-2">Tenant admin</th>
+                    <th class="p-2">Supervisor</th>
+                    <th class="p-2">End user (ext)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="r in rolesMatrix" :key="r.name">
+                    <tr class="border-t">
+                      <td class="p-2 font-medium" x-text="r.name"></td>
+                      <td class="p-2 text-center" x-text="r.sa"></td>
+                      <td class="p-2 text-center" x-text="r.ta"></td>
+                      <td class="p-2 text-center" x-text="r.sup"></td>
+                      <td class="p-2 text-center" x-text="r.eu"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+            <div class="mt-4 bg-white rounded shadow p-4 text-sm">
+              <h3 class="font-medium mb-2">Báo cáo &amp; dashboard theo role</h3>
+              <ul class="list-disc pl-5 space-y-1">
+                <li><strong>Superadmin</strong>: Dashboard toàn hệ thống, Recording usage theo tenant, Audit log đầy đủ, Grafana (tất cả tenant).</li>
+                <li><strong>Tenant admin</strong>: Dashboard của tenant, CDR, Extension, Media, Recordings của tenant, Audit log của tenant, Grafana lọc theo slug.</li>
+                <li><strong>Supervisor</strong>: Mọi báo cáo như tenant admin nhưng read-only — không ghi, không xoá, không cấu hình.</li>
+                <li><strong>End user</strong>: Nhật ký cuộc gọi của ext mình (<code>/portal/history</code>), ghi âm của ext mình, thư mục nội bộ, đổi mật khẩu SIP.</li>
+              </ul>
+            </div>
+          </section>
+
           <!-- Account (change own password) -->
           <section x-show="view === 'account'">
             <h2 class="text-xl font-semibold mb-3">Tài khoản của tôi</h2>
@@ -856,6 +1055,7 @@
             <div class="text-lg font-semibold" x-text="me.ext + '@' + me.domain"></div>
           </div>
           <button @click="view='history'" class="ghostbtn" :class="view==='history'?'bg-slate-200':''">Lịch sử</button>
+          <button @click="view='recordings'; loadRecordings()" class="ghostbtn" :class="view==='recordings'?'bg-slate-200':''">Ghi âm</button>
           <button @click="view='settings'" class="ghostbtn" :class="view==='settings'?'bg-slate-200':''">Cài đặt</button>
           <button @click="view='directory'" class="ghostbtn" :class="view==='directory'?'bg-slate-200':''">Danh bạ</button>
           <button @click="view='password'" class="ghostbtn" :class="view==='password'?'bg-slate-200':''">Mật khẩu SIP</button>
@@ -914,6 +1114,37 @@
           </label>
           <button @click="saveState()" class="primary">Lưu</button>
           <div x-show="stateMsg" class="text-xs text-slate-600" x-text="stateMsg"></div>
+        </section>
+
+        <section x-show="view==='recordings'">
+          <h3 class="font-medium mb-2">Ghi âm của ext <span class="font-mono" x-text="me && me.ext"></span></h3>
+          <p class="text-xs text-slate-500 mb-2">Bạn chỉ nghe/tải được ghi âm cuộc gọi của ext mình.</p>
+          <table class="bg-white rounded shadow w-full text-sm">
+            <thead class="bg-slate-100"><tr>
+              <th class="p-2 text-left">Thời gian</th>
+              <th class="p-2 text-left">Hướng</th>
+              <th class="p-2 text-left">Từ → Đến</th>
+              <th class="p-2 text-right">Phút</th>
+              <th class="p-2"></th>
+            </tr></thead>
+            <tbody>
+              <template x-for="f in (recordings||[])" :key="f.id">
+                <tr class="border-t">
+                  <td class="p-2 text-xs whitespace-nowrap" x-text="new Date(f.recorded_at).toLocaleString('vi-VN')"></td>
+                  <td class="p-2 text-xs" x-text="f.direction||'—'"></td>
+                  <td class="p-2 text-xs" x-text="(f.caller_num||'?')+' → '+(f.dest_num||'?')"></td>
+                  <td class="p-2 text-right" x-text="f.duration_s ? (f.duration_s/60).toFixed(1) : '—'"></td>
+                  <td class="p-2 text-right whitespace-nowrap">
+                    <audio controls preload="none" :src="'api/portal/recordings/' + f.id" style="height:28px;width:220px;vertical-align:middle"></audio>
+                    <a class="ghostbtn ml-1" :href="'api/portal/recordings/' + f.id" download>↓</a>
+                  </td>
+                </tr>
+              </template>
+              <tr x-show="!(recordings||[]).length">
+                <td colspan="5" class="p-3 text-center text-xs text-slate-500">Chưa có ghi âm nào.</td>
+              </tr>
+            </tbody>
+          </table>
         </section>
 
         <section x-show="view==='directory'">
@@ -982,10 +1213,101 @@ function adminApp() {
     trunkForm: null, tplForm: null,
     trunkStatus: [], trunkStatusAt: null, trunkStatusTimer: null,
     media: {files: [], total_bytes: 0, quota_bytes: 0},
+    rec: {recordings: [], used_bytes: 0, quota_bytes: 0, retention_days: 0, enabled: true, overflow: 'stop', from:'', to:'', ext:'', lastCleanup: null},
+    recSettings: null,
+    recUsage: [],
+    rolesMatrix: [
+      {name:'Xem tenant của mình',             sa:'✓ (mọi tenant)', ta:'✓', sup:'✓',  eu:'—'},
+      {name:'Tạo / sửa tenant',                sa:'✓',             ta:'—', sup:'—',  eu:'—'},
+      {name:'Tạo / sửa / xoá extension',       sa:'✓',             ta:'✓', sup:'—',  eu:'—'},
+      {name:'Reset mật khẩu SIP ext',          sa:'✓',             ta:'✓', sup:'—',  eu:'(của chính mình)'},
+      {name:'Trunk CRUD + status',             sa:'✓',             ta:'✓', sup:'xem', eu:'—'},
+      {name:'Dialplan template (IVR, business_hours, …)', sa:'✓',  ta:'✓', sup:'xem', eu:'—'},
+      {name:'Media library (upload / xoá)',    sa:'✓',             ta:'✓', sup:'xem', eu:'—'},
+      {name:'Ghi âm: xem danh sách',           sa:'✓',             ta:'✓', sup:'✓',  eu:'(của ext mình)'},
+      {name:'Ghi âm: nghe / tải',              sa:'✓',             ta:'✓', sup:'✓',  eu:'(của ext mình)'},
+      {name:'Ghi âm: xoá',                     sa:'✓',             ta:'✓', sup:'—',  eu:'—'},
+      {name:'Quota / retention ghi âm, CDR',   sa:'✓',             ta:'xem', sup:'xem', eu:'—'},
+      {name:'Dọn ghi âm thủ công (live)',      sa:'✓',             ta:'dry-run', sup:'—', eu:'—'},
+      {name:'Giới hạn & outbound policy',      sa:'✓',             ta:'xem', sup:'xem', eu:'—'},
+      {name:'Webhook / webhook log',           sa:'✓',             ta:'✓', sup:'xem', eu:'—'},
+      {name:'CDR của tenant',                  sa:'✓',             ta:'✓', sup:'✓',  eu:'(của ext mình)'},
+      {name:'Audit log',                       sa:'toàn hệ thống',  ta:'của tenant', sup:'của tenant', eu:'—'},
+      {name:'Quản lý admin users (tenant_users)', sa:'✓',          ta:'✓ (trong tenant)', sup:'—', eu:'—'},
+      {name:'Đổi mật khẩu của chính mình',     sa:'✓',             ta:'✓', sup:'✓',  eu:'✓'},
+    ],
     webhook: {}, webhookLog: [], adminUsers: [], audit: [],
     dash: { range: '7', tenantID: '', data: null },
     chartCache: {},
     tenantForm: null, extForm: null, userForm: null,
+
+    humanBytes(n) {
+      if (!n) return '0 B';
+      const u = ['B','KB','MB','GB','TB'];
+      let i=0; while (n >= 1024 && i < u.length-1) { n /= 1024; i++; }
+      return (n<10 ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
+    },
+
+    async loadRecordings() {
+      const q = new URLSearchParams();
+      if (this.rec.from) q.set('from', this.rec.from);
+      if (this.rec.to)   q.set('to', this.rec.to);
+      if (this.rec.ext)  q.set('ext', this.rec.ext);
+      try {
+        const data = await api('api/tenants/' + this.detail.id + '/recordings?' + q.toString());
+        Object.assign(this.rec, data);
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async deleteRecording(f) {
+      if (!confirm('Xoá ghi âm ' + (f.ext_number||'') + ' ngày ' + new Date(f.recorded_at).toLocaleString('vi-VN') + '?')) return;
+      try {
+        await api('api/tenants/' + this.detail.id + '/recordings/' + f.id, {method:'DELETE'});
+        this.loadRecordings();
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async runCleanup(dry) {
+      try {
+        const r = await api('api/tenants/' + this.detail.id + '/recordings/cleanup',
+                            {method:'POST', body: JSON.stringify({dry_run: dry})});
+        this.rec.lastCleanup = r;
+        if (!dry) this.loadRecordings();
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    openRecordingSettings() {
+      const t = this.detail;
+      this.recSettings = {
+        recording_enabled:        t.recording_enabled,
+        recording_quota_bytes:    t.recording_quota_bytes,
+        recording_retention_days: t.recording_retention_days,
+        recording_overflow:       t.recording_overflow || 'stop',
+        cdr_retention_days:       t.cdr_retention_days || 0,
+        _quota_mb: Math.round((t.recording_quota_bytes||0) / 1024 / 1024),
+      };
+    },
+    async saveRecordingSettings() {
+      const s = this.recSettings;
+      s.recording_quota_bytes = Math.max(0, s._quota_mb|0) * 1024 * 1024;
+      try {
+        await api('api/tenants/' + this.detail.id + '/recording-settings',
+                  {method:'PATCH', body: JSON.stringify(s)});
+        this.recSettings = null;
+        this.loadTenants();
+        this.loadRecordings();
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async loadRecUsage() {
+      try { this.recUsage = await api('api/recording-usage'); }
+      catch(e) { this.recUsage = []; }
+    },
+    async scanAllRecordings() {
+      // Trigger a scan for each known tenant; superadmin only.
+      for (const t of (this.tenants||[])) {
+        try { await api('api/tenants/' + t.id + '/recordings/scan', {method:'POST'}); }
+        catch(e) { /* tenant may lack dir yet */ }
+      }
+      this.loadRecUsage();
+      alert('Scan xong.');
+    },
 
     // ----- TRUNK STATUS -----
     async loadTrunkStatus() {
@@ -1124,12 +1446,17 @@ function adminApp() {
         if (v==='users') this.loadAdminUsers();
         if (v==='audit') this.loadAudit();
         if (v==='dashboard') this.loadDash();
+        if (v==='recUsage') this.loadRecUsage();
       });
     },
     buildNav() {
       const n = [{id:'dashboard', icon:'📊', label:'Dashboard'}];
       n.push({id:'tenants', icon:'🏢', label: this.me.role==='superadmin' ? 'Tenants' : 'My tenant'});
       n.push({id:'users',   icon:'👥', label:'Admin users'});
+      if (this.me.role === 'superadmin') {
+        n.push({id:'recUsage', icon:'🎙️', label:'Recording usage'});
+      }
+      n.push({id:'roles',   icon:'🔐', label:'Vai trò & quyền'});
       n.push({id:'audit',   icon:'📝', label:'Audit log'});
       this.nav = n;
       if (this.me.role !== 'superadmin' && this.me.tenant_id) {
@@ -1196,6 +1523,7 @@ function adminApp() {
         this.trunkStatusTimer = setInterval(() => this.loadTrunkStatus(), 15000);
       } else { clearInterval(this.trunkStatusTimer); this.trunkStatusTimer = null; }
       if (tab==='media') { this.media = await api('api/tenants/' + id + '/media'); }
+      if (tab==='recordings') { this.loadRecordings(); }
       if (tab==='dialplan') {
         this.tpls = await api('api/tenants/' + id + '/dialplan');
         this.dids = await api('api/tenants/' + id + '/dids');
@@ -1394,7 +1722,7 @@ function portalApp() {
     me: null, view: 'history',
     loginForm: {user:'', password:''}, loginErr: '',
     cdr: [], histDays: 7,
-    directory: [], myDIDs: [],
+    directory: [], myDIDs: [], recordings: [],
     state: { dnd:false, cfwd_mode:'none', cfwd_number:'', preferred_outbound_did: null },
     stateMsg: '',
     pwd: { old:'', new1:'', new2:'', msg:'' },
@@ -1424,6 +1752,12 @@ function portalApp() {
     async loadCDR() { try { this.cdr = await api('api/portal/cdr?days=' + this.histDays); } catch(e){} },
     async loadDir() { try { this.directory = await api('api/portal/directory'); } catch(e){} },
     async loadDIDs() { try { this.myDIDs = await api('api/portal/dids'); } catch(e){} },
+    async loadRecordings() {
+      try {
+        const d = await api('api/portal/recordings');
+        this.recordings = (d && d.recordings) || [];
+      } catch(e){ this.recordings = []; }
+    },
     async saveState() {
       this.stateMsg = '';
       try { await api('api/portal/state', {method:'PUT', body: JSON.stringify(this.state)});
