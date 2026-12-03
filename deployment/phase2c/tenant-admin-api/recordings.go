@@ -96,69 +96,28 @@ type recordingRow struct {
 
 // GET /api/tenants/:id/recordings?from=YYYY-MM-DD&to=YYYY-MM-DD&ext=1001
 func (s *server) listRecordings(w http.ResponseWriter, r *http.Request, tenantID int, se *session, extFilter string) {
-	ctx := r.Context()
-	q := `SELECT id, call_uuid::text, ext_number, caller_num, dest_num,
-	             direction, duration_s, bytes, rel_path, recorded_at
-	      FROM tenant_recordings
-	      WHERE tenant_id = $1 AND deleted_at IS NULL`
-	args := []any{tenantID}
-	i := 2
-	if v := r.URL.Query().Get("from"); v != "" {
-		q += fmt.Sprintf(" AND recorded_at >= $%d", i)
-		args = append(args, v)
-		i++
-	}
-	if v := r.URL.Query().Get("to"); v != "" {
-		q += fmt.Sprintf(" AND recorded_at < ($%d::date + 1)", i)
-		args = append(args, v)
-		i++
-	}
 	ext := extFilter
 	if ext == "" {
 		ext = r.URL.Query().Get("ext")
 	}
-	if ext != "" {
-		q += fmt.Sprintf(" AND ext_number = $%d", i)
-		args = append(args, ext)
-		i++
+	opt := listOpts{
+		TenantID: tenantID,
+		Ext:      ext,
+		From:     r.URL.Query().Get("from"),
+		To:       r.URL.Query().Get("to"),
 	}
-	q += " ORDER BY recorded_at DESC LIMIT 500"
-	rows, err := s.db.Query(ctx, q, args...)
+	recs, used, err := s.listRecordingsFromCDR(r.Context(), opt)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	defer rows.Close()
-	out := []recordingRow{}
-	var total int64
-	for rows.Next() {
-		var rr recordingRow
-		var callUUID *string
-		if err := rows.Scan(&rr.ID, &callUUID, &rr.ExtNumber,
-			&rr.CallerNum, &rr.DestNum, &rr.Direction,
-			&rr.DurationS, &rr.Bytes, &rr.RelPath, &rr.RecordedAt); err != nil {
-			continue
-		}
-		rr.CallUUID = callUUID
-		total += rr.Bytes
-		out = append(out, rr)
-	}
-	// Report quota + usage alongside the list so the UI can show a bar.
-	var quota, used int64
+	var quota int64
 	var retention int
 	var enabled bool
 	var overflow string
-	_ = s.db.QueryRow(ctx, `
-		SELECT recording_quota_bytes, recording_retention_days,
-		       recording_enabled, recording_overflow
-		FROM tenants WHERE id = $1`, tenantID,
-	).Scan(&quota, &retention, &enabled, &overflow)
-	_ = s.db.QueryRow(ctx, `
-		SELECT COALESCE(SUM(bytes),0) FROM tenant_recordings
-		WHERE tenant_id = $1 AND deleted_at IS NULL`, tenantID).Scan(&used)
+	_ = s.db.QueryRow(r.Context(), `SELECT recording_quota_bytes, recording_retention_days, recording_enabled, COALESCE(recording_overflow,'stop') FROM tenants WHERE id=$1`, tenantID).Scan(&quota, &retention, &enabled, &overflow)
 	writeJSON(w, 200, map[string]any{
-		"recordings":     out,
-		"filter_total":   total,
+		"recordings":     recs,
 		"used_bytes":     used,
 		"quota_bytes":    quota,
 		"retention_days": retention,
@@ -170,72 +129,16 @@ func (s *server) listRecordings(w http.ResponseWriter, r *http.Request, tenantID
 // --- streaming / delete ---
 
 func (s *server) streamRecording(w http.ResponseWriter, r *http.Request, tenantID, rid int) {
-	var rel string
-	if err := s.db.QueryRow(r.Context(),
-		`SELECT rel_path FROM tenant_recordings
-		 WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
-		rid, tenantID).Scan(&rel); err != nil {
-		writeErr(w, http.StatusNotFound, "not found")
-		return
-	}
-	full, err := recordingPathFromRel(tenantID, rel)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	f, err := os.Open(full)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "file missing on disk")
-		return
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	w.Header().Set("Content-Type", "audio/wav")
-	// Content-Disposition inline so <audio> can play; filename gives save-as.
-	w.Header().Set("Content-Disposition",
-		fmt.Sprintf("inline; filename=%q", filepath.Base(rel)))
-	http.ServeContent(w, r, filepath.Base(rel), st.ModTime(), f)
+	s.streamRecordingS3(w, r, tenantID, rid)
 }
 
 func (s *server) deleteRecording(w http.ResponseWriter, r *http.Request, se *session, tenantID, rid int) {
-	ctx := r.Context()
-	var rel string
-	if err := s.db.QueryRow(ctx,
-		`SELECT rel_path FROM tenant_recordings
-		 WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
-		rid, tenantID).Scan(&rel); err != nil {
-		writeErr(w, http.StatusNotFound, "not found")
+	if err := s.deleteRecordingS3(r.Context(), tenantID, rid); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
 		return
 	}
-	full, err := recordingPathFromRel(tenantID, rel)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	// Soft-delete DB row first, then unlink. If the unlink fails the next
-	// sweeper pass picks it up.
-	if _, err := s.db.Exec(ctx,
-		`UPDATE tenant_recordings SET deleted_at = now() WHERE id = $1`,
-		rid); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
-		s.writeAudit(ctx, auditEntry{
-			ActorUserID: &se.UserID, ActorName: se.Username, ActorRole: se.Role,
-			TenantID:   &tenantID,
-			Action:     "recording.delete.partial",
-			TargetKind: "recording", TargetID: strconv.Itoa(rid),
-			Detail: map[string]any{"path": full, "error": err.Error()},
-		})
-	}
-	s.auditFromSession(r, se, "recording.delete", "recording", strconv.Itoa(rid),
-		map[string]any{"rel_path": rel})
-	writeJSON(w, 200, map[string]string{"ok": "1"})
+	s.auditFromSession(r, se, "recording.delete", "cdr", strconv.Itoa(rid), nil)
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 // --- POST /scan: backfill every file on disk into tenant_recordings ---
@@ -396,179 +299,7 @@ var recordingJobMu sync.Mutex
 // runRecordingCleanup enforces retention + quota + CDR retention + orphan
 // deletion. Called from the goroutine and the admin endpoint.
 func (s *server) runRecordingCleanup(ctx context.Context, dryRun bool) (*cleanupSummary, error) {
-	// In-process guard. The DB table tenant_recording_job_lock gives us the
-	// story across replicas when we grow one, but for now one process = one
-	// goroutine is enough.
-	if !recordingJobMu.TryLock() {
-		return nil, errors.New("recording cleanup already running")
-	}
-	defer recordingJobMu.Unlock()
-	sum := &cleanupSummary{Started: time.Now().UTC(), DryRun: dryRun, Tenants: []tenantCleanup{}}
-
-	// 1) Per-tenant retention + quota.
-	rows, err := s.db.Query(ctx, `
-		SELECT id, slug, recording_quota_bytes, recording_retention_days,
-		       recording_overflow, recording_enabled
-		FROM tenants
-		WHERE status <> 'archived' OR status IS NULL`)
-	if err != nil {
-		return nil, err
-	}
-	var tenants []struct {
-		ID        int
-		Slug      string
-		Quota     int64
-		Retention int
-		Overflow  string
-		Enabled   bool
-	}
-	for rows.Next() {
-		var t struct {
-			ID        int
-			Slug      string
-			Quota     int64
-			Retention int
-			Overflow  string
-			Enabled   bool
-		}
-		if err := rows.Scan(&t.ID, &t.Slug, &t.Quota, &t.Retention, &t.Overflow, &t.Enabled); err == nil {
-			tenants = append(tenants, t)
-		}
-	}
-	rows.Close()
-
-	for _, t := range tenants {
-		tc := tenantCleanup{TenantID: t.ID, Slug: t.Slug, QuotaBytes: t.Quota, QuotaAction: "none"}
-
-		// Retention first — drop files older than N days.
-		if t.Retention > 0 {
-			del, bytes, err := s.deleteRecordingsOlderThan(ctx, t.ID, t.Retention, dryRun)
-			if err == nil {
-				tc.RetentionDeld = del
-				tc.BytesFreed += bytes
-			}
-		}
-
-		// Quota: measure, then stop or rotate.
-		var used int64
-		_ = s.db.QueryRow(ctx, `
-			SELECT COALESCE(SUM(bytes),0) FROM tenant_recordings
-			WHERE tenant_id = $1 AND deleted_at IS NULL`, t.ID).Scan(&used)
-		if t.Quota > 0 && used > t.Quota {
-			if t.Overflow == "rotate" {
-				del, bytes, err := s.deleteOldestUntilUnder(ctx, t.ID, used-t.Quota, dryRun)
-				if err == nil {
-					tc.QuotaDeld = del
-					tc.BytesFreed += bytes
-					used -= bytes
-					tc.QuotaAction = "rotate"
-				}
-			} else {
-				// stop mode: flip recording_enabled off and audit.
-				tc.QuotaAction = "stop"
-				if !dryRun && t.Enabled {
-					_, err := s.db.Exec(ctx,
-						`UPDATE tenants SET recording_enabled = false WHERE id = $1`, t.ID)
-					if err == nil {
-						tc.QuotaFlipped = true
-						s.writeAudit(ctx, auditEntry{
-							ActorName: "cleanup", ActorRole: "system",
-							TenantID: &t.ID, Action: "recording.quota.stop",
-							TargetKind: "tenant", TargetID: strconv.Itoa(t.ID),
-							Detail: map[string]any{"used": used, "quota": t.Quota},
-						})
-					}
-				}
-			}
-		}
-		tc.UsedBytes = used
-		sum.Tenants = append(sum.Tenants, tc)
-	}
-
-	// 2) CDR retention — one pass across every tenant.
-	cdrRows, err := s.db.Query(ctx, `
-		SELECT id, cdr_retention_days FROM tenants
-		WHERE cdr_retention_days > 0`)
-	if err == nil {
-		for cdrRows.Next() {
-			var tid, days int
-			if err := cdrRows.Scan(&tid, &days); err != nil {
-				continue
-			}
-			if dryRun {
-				var n int64
-				_ = s.db.QueryRow(ctx, `
-					SELECT COUNT(*) FROM cdr
-					WHERE tenant_id = $1 AND start_stamp < now() - make_interval(days => $2)`,
-					tid, days).Scan(&n)
-				sum.CDRRowsDeleted += n
-			} else {
-				tag, err := s.db.Exec(ctx, `
-					DELETE FROM cdr
-					WHERE tenant_id = $1 AND start_stamp < now() - make_interval(days => $2)`,
-					tid, days)
-				if err == nil {
-					sum.CDRRowsDeleted += tag.RowsAffected()
-				}
-			}
-		}
-		cdrRows.Close()
-	}
-
-	// 3) Orphan files — on disk under a known tenant but not in tenant_recordings.
-	_ = filepath.WalkDir(recordingRoot(), func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if !strings.HasSuffix(strings.ToLower(p), ".wav") {
-			return nil
-		}
-		rel, _ := filepath.Rel(recordingRoot(), p)
-		parts := strings.Split(rel, string(os.PathSeparator))
-		if !strings.HasPrefix(parts[0], "tenant_") {
-			return nil
-		}
-		// Skip media library files — depth 1 under tenant_<id>/.
-		if len(parts) < 3 {
-			return nil
-		}
-		tenantID, convErr := strconv.Atoi(strings.TrimPrefix(parts[0], "tenant_"))
-		if convErr != nil {
-			return nil
-		}
-		// Known in DB?
-		var exists bool
-		_ = s.db.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM tenant_recordings WHERE rel_path = $1 AND deleted_at IS NULL)`,
-			rel).Scan(&exists)
-		if exists {
-			return nil
-		}
-		info, statErr := d.Info()
-		if statErr != nil {
-			return nil
-		}
-		sum.OrphanFiles++
-		sum.OrphanBytes += info.Size()
-		if !dryRun {
-			safe, err := recordingPathFromRel(tenantID, rel)
-			if err == nil {
-				_ = os.Remove(safe)
-			}
-		}
-		return nil
-	})
-
-	sum.Finished = time.Now().UTC()
-	// Persist the summary for admins to inspect.
-	if !dryRun {
-		detail, _ := json.Marshal(sum)
-		_, _ = s.db.Exec(ctx, `
-			UPDATE tenant_recording_job_lock
-			   SET started_at = $1, finished_at = $2, last_summary = $3
-			 WHERE id = 1`, sum.Started, sum.Finished, string(detail))
-	}
-	return sum, nil
+	return s.runRecordingCleanupS3(ctx, dryRun)
 }
 
 // recordingVictim is a row scheduled for deletion.
@@ -915,33 +646,16 @@ func (s *server) handlePortalRecordingItem(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "bad recording id")
 		return
 	}
-	// Scope check: row must belong to this tenant AND this ext.
-	var ext *string
-	var rel string
-	if err := s.db.QueryRow(r.Context(), `
-		SELECT ext_number, rel_path FROM tenant_recordings
-		WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
-		rid, ps.TenantID).Scan(&ext, &rel); err != nil {
+	var caller, dest string
+	if err := s.db.QueryRow(r.Context(),
+		`SELECT COALESCE(caller_id_number,''), COALESCE(destination_number,'') FROM cdr WHERE id=$1 AND tenant_id=$2 AND recording_status='uploaded'`,
+		rid, ps.TenantID).Scan(&caller, &dest); err != nil {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
-	if ext == nil || *ext != ps.ExtName {
+	if caller != ps.ExtName && dest != ps.ExtName {
 		writeErr(w, http.StatusForbidden, "not your extension")
 		return
 	}
-	full, err := recordingPathFromRel(ps.TenantID, rel)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	f, err := os.Open(full)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "file missing on disk")
-		return
-	}
-	defer f.Close()
-	st, _ := f.Stat()
-	w.Header().Set("Content-Type", "audio/wav")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", filepath.Base(rel)))
-	http.ServeContent(w, r, filepath.Base(rel), st.ModTime(), f)
+	s.streamRecordingS3(w, r, ps.TenantID, rid)
 }
