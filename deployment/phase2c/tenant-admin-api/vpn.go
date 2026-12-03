@@ -519,6 +519,21 @@ func (s *server) tenantSlug(ctx context.Context, tenantID int) string {
 	return slug
 }
 
+// tenantSIPDomain returns the tenant's first directory_domain name (its SIP
+// identity domain, the @host in From/To). Default tenant resolves to
+// td1.tekomi.vn; other tenants return their own (e.g. demo.local). Used by
+// enroll so the VPN variant routes the right account through the tunnel.
+func (s *server) tenantSIPDomain(ctx context.Context, tenantID int) string {
+	var d string
+	err := s.db.QueryRow(ctx,
+		`SELECT name FROM directory_domains WHERE tenant_id=$1 ORDER BY id LIMIT 1`,
+		tenantID).Scan(&d)
+	if err != nil || d == "" {
+		return "td1.tekomi.vn"
+	}
+	return d
+}
+
 func humanCode() string {
 	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	var b [9]byte
@@ -626,6 +641,7 @@ func (s *server) handleVPNEnroll(w http.ResponseWriter, r *http.Request) {
 
 	cfg, _ := loadWGServerCfg()
 	slug := s.tenantSlug(r.Context(), tenantID)
+	sipDomain := s.tenantSIPDomain(r.Context(), tenantID)
 	// Audit as system (no session).
 	s.writeAudit(r.Context(), auditEntry{
 		Action: "vpn.enroll", TargetKind: "vpn_peer", TargetID: strconv.Itoa(peer.ID),
@@ -649,7 +665,7 @@ func (s *server) handleVPNEnroll(w http.ResponseWriter, r *http.Request) {
 		"sip_host":                 cfg.ServerVPNIP,
 		"sip_transport":            "tcp",
 		"sip_port":                 5060,
-		"domain":                   "td1.tekomi.vn",
+		"domain":                   sipDomain,
 		"ext":                      extStr,
 		"wireguard": map[string]any{
 			"address":              peer.AllowedIP + "/32",
@@ -670,8 +686,8 @@ func (s *server) handleVPNEnroll(w http.ResponseWriter, r *http.Request) {
 			"tenant_slug": slug,
 			"ext_number":  extStr,
 			"ext":         extStr,
-			"sip_domain":  "td1.tekomi.vn",
-			"domain":      "td1.tekomi.vn",
+			"sip_domain":  sipDomain,
+			"domain":      sipDomain,
 		},
 	}
 	resp["config"] = fmt.Sprintf("[Interface]\nAddress = %s/32\nDNS = %s\n\n[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = %s/32\nPersistentKeepalive = 25\n",
