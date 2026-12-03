@@ -17,7 +17,8 @@ Cập nhật: 2026-12-03.
 
 | Hạng mục | Tình trạng |
 |---|---|
-| Ghi âm: giao diện, hạn mức, dọn dẹp chưa đọc MinIO | Đang giao làm (Phase 2l). Ghi âm vẫn tạo ra và nằm trong MinIO |
+| Ghi âm: giao diện, hạn mức, dọn dẹp đọc từ MinIO | Đã làm ở Phase 2l (backend và giao diện đã triển khai). **Chưa ai nghe thử trong giao diện** bằng đăng nhập thật; kiểm tra bằng tay: `/pbx-admin/` → Tenants → Default Tenant → Recordings → ▶ |
+| Bảng `tenant_recordings` và endpoint quét đĩa của Phase 2h | Không còn dùng; giữ để migration còn hoàn tác được, có thể bỏ sau |
 | Ghi âm cuộc gọi **nội bộ** giữa các ext | Chưa làm (cờ `recording_enabled` đã có nhưng chưa có đường dialplan) |
 | Gateway push `miphone-pushgw`: log nhánh `onWake`, luôn đặt `miphone_ready` | Đã giao session app; chưa xong |
 | Đồng hồ Zoiper vẫn đếm sau khi người gọi cúp | Chưa chứng minh được; FreeSWITCH đã kết thúc và gửi BYE; cần bắt gói tin khi thử lại |

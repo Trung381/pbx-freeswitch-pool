@@ -86,6 +86,7 @@ mật khẩu bcrypt cost 12, cookie phiên.
 | `phase2i-tls-wireguard` | SIP TLS 5061 + SRTP, WireGuard, cấp VPN trên web, API enroll |
 | `phase2j-monitoring` | `require_tls` chặn thật ở OpenSIPS; giám sát cuộc gọi trực tiếp, listen/whisper/barge/hangup |
 | `phase2k-recording-perms` | Tạo thư mục ghi âm đúng chủ sở hữu, ghi âm cuộc gọi ra theo tenant |
+| `phase2l-recording-minio` | Đọc/nghe/xóa/dọn ghi âm từ MinIO qua CDR; giao diện Recordings theo trường CDR mới |
 | `wip-observability` | Bản nháp quan sát hệ thống (chưa dùng) |
 | `docs/pbx-overview` | Bộ tài liệu này |
 
@@ -124,9 +125,15 @@ Repo công khai: `Tekomi-Technology/miphone-android`, `Tekomi-Technology/miphone
 
 - Dialplan ghi âm cuộc gọi vào theo số và cuộc gọi ra qua trunk, đường dẫn
   `…/recordings/tenant_<id>/<yyyy-mm-dd>/<uuid>.wav`.
-- Cơ chế sẵn có của stack **đẩy file lên MinIO** (bucket `pbx-recordings`, khóa
-  `pbx/recordings/YYYY/MM/DD/<uuid>.wav`) rồi xóa bản trên đĩa. Khóa **không chứa tenant**.
-- Tab Recordings, hạn mức GB và dọn dẹp ở Phase 2h hiện chỉ nhìn vào ổ đĩa nên chưa
-  thấy các file này. Việc nối với MinIO là hạng mục tiếp theo (xem
-  [KNOWN-ISSUES-AND-TODO.md](KNOWN-ISSUES-AND-TODO.md)).
+- Uploader là chính `custompbx-host` (`src/custompbx/recordingstore/store.go`): đọc bảng `cdr`
+  có `recording_status` là `local`/`pending`/`failed`, đẩy file `<uuid>.wav` lên **MinIO** (bucket
+  `pbx-recordings`, khóa `pbx/recordings/YYYY/MM/DD/<uuid>.wav`, ngày theo giờ UTC của file), ghi
+  `recording_object_key`, `recording_size_bytes`, `recording_uploaded_at`, đặt `recording_status='uploaded'`
+  rồi xóa bản trên đĩa. Khóa **không chứa tenant**; uploader không phụ thuộc vào đường dẫn `record_path`.
+- Từ Phase 2l, tenant-admin-api **đọc ghi âm từ MinIO qua bảng `cdr`** (có `tenant_id`): liệt kê (lọc theo ngày, ext),
+  stream/tải có Range (206), xóa (xóa object và đặt `recording_status='deleted'`), tính dung lượng đã dùng, hạn mức
+  GB (kiểu `stop`/`rotate`), số ngày giữ và dọn dẹp mỗi giờ. Người dùng cuối (portal) chỉ thấy ghi âm có
+  caller hoặc destination là ext của mình.
+- Tenant-admin-api dùng tài khoản MinIO có sẵn của stack (đọc/ghi bucket `pbx-recordings`) qua biến môi trường
+  `PBX_MINIO_*`. Có thể tạo tài khoản chỉ đọc riêng cho chặt hơn.
 - Cuộc gọi nội bộ giữa các ext **chưa** được ghi âm.

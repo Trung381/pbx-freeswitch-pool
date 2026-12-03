@@ -101,7 +101,10 @@ OPTIONS ping (cột `Ping Time`, và `Status UP/DOWN` ở trang quản trị).
 - Dialplan ghi vào `…/recordings/tenant_<id>/<ngày>/<uuid>.wav`; sau cuộc gọi, file được đẩy lên MinIO
   (bucket `pbx-recordings`, khóa `pbx/recordings/YYYY/MM/DD/<uuid>.wav`) và xóa khỏi đĩa.
 - Xem nhanh: liệt kê file trong volume `pbx-freeswitch-pool_minio-data` (`…/pbx-recordings/pbx/recordings/`).
-- Cron dọn của tenant-admin-api (mỗi giờ) hiện chỉ xét ổ đĩa; chưa tính MinIO (xem TODO).
+- Tenant-admin-api (từ Phase 2l) đọc ghi âm từ MinIO qua bảng `cdr` và dọn dẹp mỗi giờ theo
+  hạn mức/số ngày giữ của tenant; có nút chạy thử (dry-run) và chạy thật ở trang quản trị.
+  Container cần biến `PBX_MINIO_ENDPOINT` (IP container MinIO, vì chạy `--network host` nên không phân giải được tên `minio`),
+  `PBX_MINIO_BUCKET`, `PBX_MINIO_PREFIX`, khóa truy cập và bí mật (lấy từ `.env`, không nằm trong git).
 
 ## 7. Backup và dọn đĩa
 
