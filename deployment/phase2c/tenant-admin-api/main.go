@@ -122,6 +122,8 @@ func main() {
 	mux.HandleFunc("/api/vpn/enroll", s.handleVPNEnroll)
 	mux.HandleFunc("/api/vpn/status", s.needAuth(s.handleVPNStatus))
 	mux.HandleFunc("/api/portal/vpn/code", s.needPortalAuth(s.handlePortalVPNCode))
+	// Phase 2j - cross-tenant live calls (superadmin).
+	mux.HandleFunc("/api/calls/live", s.needAuth(s.handleLiveCallsGlobal))
 
 	addr := envDefault("LISTEN_ADDR", ":8088")
 	log.Printf("tenant-admin-api listening on %s (dev=%v)", addr, s.devMode)
@@ -439,6 +441,9 @@ type tenantRow struct {
 	RequireTLS             bool   `json:"require_tls"`
 	VPNPeersMax            int    `json:"vpn_peers_max"`
 	VPNActivePeers         int    `json:"vpn_active_peers"`
+	// Phase 2j additions.
+	MonitoringEnabled      bool   `json:"monitoring_enabled"`
+	MonitorConcurrentMax   int    `json:"monitor_concurrent_max"`
 }
 
 func (s *server) handleTenants(w http.ResponseWriter, r *http.Request) {
@@ -482,7 +487,8 @@ func (s *server) listTenants(w http.ResponseWriter, r *http.Request, se *session
 			&t.RecordingEnabled, &t.RecordingQuotaBytes,
 			&t.RecordingRetentionDays, &t.RecordingOverflow,
 			&t.CDRRetentionDays,
-			&t.RequireTLS, &t.VPNPeersMax, &t.VPNActivePeers); err != nil {
+			&t.RequireTLS, &t.VPNPeersMax, &t.VPNActivePeers,
+			&t.MonitoringEnabled, &t.MonitorConcurrentMax); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -510,7 +516,8 @@ const tenantListQuery = `
 	       t.recording_retention_days, t.recording_overflow,
 	       t.cdr_retention_days,
 	       t.require_tls, t.vpn_peers_max,
-	       (SELECT count(*)::int FROM vpn_peers WHERE tenant_id = t.id AND revoked_at IS NULL)
+	       (SELECT count(*)::int FROM vpn_peers WHERE tenant_id = t.id AND revoked_at IS NULL),
+	       t.monitoring_enabled, t.monitor_concurrent_max
 	FROM tenants t
 	LEFT JOIN tenant_call_metrics m ON m.id = t.id
 `
@@ -634,6 +641,26 @@ func (s *server) handleTenantsItem(w http.ResponseWriter, r *http.Request) {
 		s.handleTenantVPN(w, r, tenantID, se, parts[2:])
 	case "vpn-settings":
 		s.handleVPNSettings(w, r, tenantID, se)
+	case "calls":
+		if len(parts) > 2 && parts[2] == "live" {
+			s.handleLiveCalls(w, r, tenantID, se)
+			return
+		}
+		if len(parts) > 3 {
+			switch parts[3] {
+			case "monitor":
+				s.handleMonitorAction(w, r, tenantID, se, parts[2])
+				return
+			case "hangup":
+				s.handleHangupCall(w, r, tenantID, se, parts[2])
+				return
+			}
+		}
+		writeErr(w, http.StatusNotFound, "unknown call subroute")
+	case "monitor-settings":
+		s.handleMonitorSettings(w, r, tenantID, se)
+	case "registrations-insecure":
+		s.handleInsecureRegistrations(w, r, tenantID, se)
 	case "dialplan":
 		s.handleTemplates(w, r, tenantID, se, parts[2:])
 	case "limits":
@@ -669,7 +696,8 @@ func (s *server) tenantItem(w http.ResponseWriter, r *http.Request, id int, se *
 			&t.RecordingEnabled, &t.RecordingQuotaBytes,
 			&t.RecordingRetentionDays, &t.RecordingOverflow,
 			&t.CDRRetentionDays,
-			&t.RequireTLS, &t.VPNPeersMax, &t.VPNActivePeers); err != nil {
+			&t.RequireTLS, &t.VPNPeersMax, &t.VPNActivePeers,
+			&t.MonitoringEnabled, &t.MonitorConcurrentMax); err != nil {
 			writeErr(w, http.StatusNotFound, "not found")
 			return
 		}

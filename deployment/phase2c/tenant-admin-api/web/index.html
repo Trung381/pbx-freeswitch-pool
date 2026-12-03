@@ -263,7 +263,7 @@
                   </span>
                 </div>
                 <div class="border-b mb-4 text-sm flex gap-4 flex-wrap">
-                  <template x-for="tab in ['overview','extensions','dids','trunks','dialplan','media','recordings','vpn','limits','cdr','webhook']">
+                  <template x-for="tab in ['overview','extensions','dids','trunks','dialplan','media','recordings','vpn','live','limits','cdr','webhook']">
                     <button :class="detail.tab===tab ? 'border-b-2 border-slate-800 text-slate-800 font-medium pb-2' : 'text-slate-500 pb-2'"
                             @click="detail.tab=tab; tabChanged()" x-text="tab"></button>
                   </template>
@@ -743,6 +743,80 @@
                 </div>
 
                 <!-- LIMITS -->
+
+
+                <!-- Live calls (phase 2j) -->
+                <div x-show="detail.tab==='live'" x-init="$watch('detail.tab', v => { if (v==='live') startLiveCallsPoll(); else stopLiveCallsPoll(); })" class="space-y-3">
+                  <template x-if="me.role==='superadmin'">
+                    <div class="border rounded p-3 bg-slate-50">
+                      <h3 class="font-semibold mb-2">Chính sách giám sát (superadmin)</h3>
+                      <div class="grid grid-cols-2 gap-2 text-sm">
+                        <label class="flex items-center gap-2">
+                          <input type="checkbox" x-model="detail.monitoring_enabled" @change="saveMonitorSettings()">
+                          Bật tính năng nghe lén / whisper / barge cho tenant
+                        </label>
+                        <label class="flex items-center gap-2">
+                          Số phiên giám sát đồng thời tối đa:
+                          <input type="number" min="0" class="border rounded p-1 w-20" x-model.number="detail.monitor_concurrent_max" @change="saveMonitorSettings()">
+                        </label>
+                      </div>
+                      <p class="text-xs text-slate-500 mt-2">Cần thông báo cho người gọi theo luật trước khi bật. Ghi âm hành động trong Audit log.</p>
+                    </div>
+                  </template>
+
+                  <div class="flex items-center gap-4 text-sm">
+                    <div>Tổng: <strong x-text="live.total"></strong></div>
+                    <div>Đang nói: <strong class="text-green-700" x-text="live.active"></strong></div>
+                    <div>Đổ chuông: <strong class="text-amber-700" x-text="live.ringing"></strong></div>
+                    <div>Concurrent max: <strong x-text="live.concurrent_max"></strong></div>
+                    <button class="ghostbtn" @click="loadLiveCalls()">↻</button>
+                  </div>
+
+                  <table class="w-full text-sm">
+                    <thead><tr class="bg-slate-100">
+                      <th class="p-1 text-left">UUID</th>
+                      <th class="p-1 text-left">Hướng</th>
+                      <th class="p-1 text-left">From</th>
+                      <th class="p-1 text-left">Dest</th>
+                      <th class="p-1 text-left">Thời lượng</th>
+                      <th class="p-1 text-left">Ghi âm</th>
+                      <th class="p-1 text-right">Hành động</th>
+                    </tr></thead>
+                    <tbody>
+                      <template x-for="c in (live.calls||[])" :key="c.uuid">
+                        <tr class="border-t">
+                          <td class="p-1 font-mono text-xs" x-text="c.uuid.slice(0,8)"></td>
+                          <td class="p-1" x-text="c.direction"></td>
+                          <td class="p-1" x-text="(c.cid_name||'')+' '+c.cid_number"></td>
+                          <td class="p-1" x-text="c.destination"></td>
+                          <td class="p-1" x-text="c.duration_s + 's'"></td>
+                          <td class="p-1" x-text="c.recording?'●':''"></td>
+                          <td class="p-1 text-right whitespace-nowrap">
+                            <button class="ghostbtn" @click="openMonitor(c,'listen')" :disabled="!detail.monitoring_enabled">👂 Nghe</button>
+                            <button class="ghostbtn" @click="openMonitor(c,'whisper')" :disabled="!detail.monitoring_enabled">🗣 Whisper</button>
+                            <button class="ghostbtn" @click="openMonitor(c,'barge')" :disabled="!detail.monitoring_enabled">⚡ Barge</button>
+                            <button class="ghostbtn text-red-600" @click="hangupCall(c)" x-show="me.role==='superadmin'||me.role==='tenant_admin'">🔚 Hangup</button>
+                          </td>
+                        </tr>
+                      </template>
+                      <tr x-show="!(live.calls||[]).length"><td class="p-2 text-slate-500" colspan="7">Không có cuộc gọi đang diễn ra.</td></tr>
+                    </tbody>
+                  </table>
+
+                  <!-- monitor action modal -->
+                  <div x-show="mon.show" x-cloak class="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
+                    <div class="bg-white rounded p-4 w-96 shadow-lg space-y-3">
+                      <h3 class="font-semibold">Giám sát cuộc gọi</h3>
+                      <p class="text-xs text-slate-600">Chế độ: <strong x-text="mon.mode"></strong> — máy giám sát sẽ đổ chuông. DTMF 1/2/3 chuyển chế độ.</p>
+                      <label class="block text-sm">Ext của tôi (máy sẽ đổ chuông): <input class="w-full border rounded p-1" x-model="mon.supervisor_ext" placeholder="vd 9099"></label>
+                      <div class="flex gap-2 justify-end">
+                        <button class="ghostbtn" @click="mon.show=false">Huỷ</button>
+                        <button class="ghostbtn bg-blue-600 text-white" @click="submitMonitor()">Gọi tới máy tôi</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <!-- end Live calls panel -->
 
                 <!-- VPN peers (phase 2i) -->
                 <div x-show="detail.tab==='vpn'" x-init="$watch('detail.tab', v => { if (v==='vpn') loadVPN(); })" class="space-y-3">
@@ -1351,6 +1425,9 @@ function adminApp() {
     media: {files: [], total_bytes: 0, quota_bytes: 0},
     rec: {recordings: [], used_bytes: 0, quota_bytes: 0, retention_days: 0, enabled: true, overflow: 'stop', from:'', to:'', ext:'', lastCleanup: null},
     vpn: {peers: [], showCode: false, showGen: false, codeForm: {ext_number:'', device_name:''}, genForm: {ext_number:'', device_name:''}, codeResult: null, genResult: null},
+    live: {calls: [], active: 0, ringing: 0, total: 0, concurrent_max: 0},
+    liveTimer: null,
+    mon: {show: false, mode: 'listen', call: null, supervisor_ext: ''},
     recSettings: null,
     recUsage: [],
     rolesMatrix: [
@@ -1375,6 +1452,10 @@ function adminApp() {
       {name:'VPN: xem peers tenant',           sa:'✓',             ta:'✓', sup:'xem',  eu:'(portal)'},
       {name:'VPN: tạo code / .conf, thu hồi peer', sa:'✓',         ta:'✓', sup:'—',    eu:'(portal, chỉ ext mình)'},
       {name:'VPN: đặt vpn_peers_max, require_tls', sa:'✓',         ta:'xem', sup:'xem', eu:'—'},
+      {name:'Cuộc gọi trực tiếp: xem danh sách',   sa:'✓ (toàn hệ thống)', ta:'✓', sup:'✓',  eu:'—'},
+      {name:'Nghe lén / whisper / barge',          sa:'✓',             ta:'✓', sup:'✓',  eu:'—'},
+      {name:'Hangup cuộc gọi',                     sa:'✓',             ta:'✓', sup:'—',  eu:'—'},
+      {name:'Bật/tắt monitoring_enabled tenant',   sa:'✓',             ta:'xem', sup:'xem', eu:'—'},
     ],
     webhook: {}, webhookLog: [], adminUsers: [], audit: [],
     dash: { range: '7', tenantID: '', data: null },
@@ -1395,6 +1476,52 @@ function adminApp() {
         this.vpn.peers = data;
       } catch(e) { this.vpn.peers = []; }
     },
+
+    // ---------- Live calls + monitor (phase 2j) ----------
+    async loadLiveCalls() {
+      try {
+        const d = await api('api/tenants/' + this.detail.id + '/calls/live');
+        Object.assign(this.live, d);
+      } catch(e) { /* ignore transient ESL error */ }
+    },
+    startLiveCallsPoll() {
+      this.loadLiveCalls();
+      this.liveTimer = setInterval(() => this.loadLiveCalls(), 4000);
+    },
+    stopLiveCallsPoll() {
+      if (this.liveTimer) { clearInterval(this.liveTimer); this.liveTimer = null; }
+    },
+    openMonitor(c, mode) {
+      if (!this.detail.monitoring_enabled) { alert('Tenant chưa bật monitoring.'); return; }
+      this.mon.call = c; this.mon.mode = mode; this.mon.show = true;
+      this.mon.supervisor_ext = this.me.ext_number || '';
+    },
+    async submitMonitor() {
+      if (!this.mon.supervisor_ext) { alert('Nhập ext của bạn'); return; }
+      try {
+        const body = JSON.stringify({supervisor_ext: this.mon.supervisor_ext, mode: this.mon.mode});
+        const r = await api('api/tenants/' + this.detail.id + '/calls/' + this.mon.call.uuid + '/monitor',
+          {method:'POST', body});
+        this.mon.show = false;
+        alert(r.hint || ('Đã gửi lệnh ' + r.mode));
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async hangupCall(c) {
+      if (!confirm('Hangup cuộc gọi ' + c.uuid.slice(0,8) + '?')) return;
+      try {
+        await api('api/tenants/' + this.detail.id + '/calls/' + c.uuid + '/hangup', {method:'POST'});
+        this.loadLiveCalls();
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async saveMonitorSettings() {
+      const body = JSON.stringify({monitoring_enabled: this.detail.monitoring_enabled,
+                                   monitor_concurrent_max: this.detail.monitor_concurrent_max});
+      try {
+        await api('api/tenants/' + this.detail.id + '/monitor-settings', {method:'PATCH', body});
+        this.loadTenantDetail(this.detail.id);
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+
     openVPNCode() {
       this.vpn.codeForm = {ext_number:'', device_name:''};
       this.vpn.codeResult = null;
