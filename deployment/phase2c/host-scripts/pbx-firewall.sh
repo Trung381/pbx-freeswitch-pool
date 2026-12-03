@@ -17,9 +17,9 @@ iptables -A PBX-INPUT -i docker0 -j ACCEPT
 iptables -A PBX-INPUT -i br+ -j ACCEPT
 iptables -A PBX-INPUT -p icmp --icmp-type echo-request -m limit --limit 5/s --limit-burst 10 -j ACCEPT
 iptables -A PBX-INPUT -p udp --sport 67 --dport 68 -j ACCEPT
-# ssh: max 8 new conns / 60s per source
+# ssh: drop a source that made >=15 NEW conns in the last 60s; blocked attempts are NOT recorded (no self-extending ban)
+iptables -A PBX-INPUT -p tcp --dport $SSH_PORT -m conntrack --ctstate NEW -m recent --name sshbrute --rcheck --seconds 60 --hitcount 15 -j DROP
 iptables -A PBX-INPUT -p tcp --dport $SSH_PORT -m conntrack --ctstate NEW -m recent --name sshbrute --set
-iptables -A PBX-INPUT -p tcp --dport $SSH_PORT -m conntrack --ctstate NEW -m recent --name sshbrute --update --seconds 60 --hitcount 9 -j DROP
 iptables -A PBX-INPUT -p tcp --dport $SSH_PORT -j ACCEPT
 iptables -A PBX-INPUT -p tcp -m multiport --dports 80,443 -j ACCEPT
 # Phase 2i: SIP over TLS (5061/tcp) + WireGuard (51820/udp) + trust wg0.
