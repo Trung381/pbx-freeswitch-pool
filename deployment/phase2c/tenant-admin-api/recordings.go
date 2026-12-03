@@ -548,10 +548,10 @@ func (s *server) handleRecordingUsage(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `
 		WITH rec AS (
 		  SELECT tenant_id,
-		         COALESCE(SUM(bytes),0) AS bytes,
-		         COUNT(*) AS files
-		    FROM tenant_recordings
-		   WHERE deleted_at IS NULL
+		         COALESCE(SUM(recording_size_bytes),0)::bigint AS bytes,
+		         COUNT(*)::int AS files
+		    FROM cdr
+		   WHERE recording_status = 'uploaded' AND recording_object_key IS NOT NULL
 		   GROUP BY tenant_id),
 		med AS (
 		  SELECT tenant_id, COALESCE(SUM(size_bytes),0) AS bytes, COUNT(*) AS files
@@ -598,7 +598,7 @@ func (s *server) handleRecordingUsage(w http.ResponseWriter, r *http.Request) {
 			"media_used_bytes":         medBytes,
 			"media_files":              medFiles,
 			"total_bytes":              recBytes + medBytes,
-			"quota_warn":               warn,
+			"warn":                     warn,
 		})
 	}
 	writeJSON(w, 200, out)

@@ -672,7 +672,7 @@
                     <thead class="bg-slate-100"><tr>
                       <th class="p-2 text-left">Thời gian</th>
                       <th class="p-2 text-left">Ext</th>
-                      <th class="p-2 text-left">Hướng</th>
+                      <th class="p-2 text-left">UUID</th>
                       <th class="p-2 text-left">Từ → Đến</th>
                       <th class="p-2 text-right">Phút</th>
                       <th class="p-2 text-right">KB</th>
@@ -681,12 +681,12 @@
                     <tbody>
                       <template x-for="f in (rec.recordings||[])" :key="f.id">
                         <tr class="border-t">
-                          <td class="p-2 text-xs whitespace-nowrap" x-text="new Date(f.recorded_at).toLocaleString('vi-VN')"></td>
+                          <td class="p-2 text-xs whitespace-nowrap" x-text="new Date(f.start_stamp || f.recorded_at).toLocaleString('vi-VN')"></td>
                           <td class="p-2 font-mono text-xs" x-text="f.ext_number || '—'"></td>
-                          <td class="p-2 text-xs" x-text="f.direction || '—'"></td>
-                          <td class="p-2 text-xs" x-text="(f.caller_num||'?') + ' → ' + (f.dest_num||'?')"></td>
+                          <td class="p-2 text-xs" x-text="f.call_uuid ? f.call_uuid.slice(0,8) : '—'"></td>
+                          <td class="p-2 text-xs" x-text="(f.caller_id_number||f.caller_num||'?') + ' → ' + (f.destination_number||f.dest_num||'?')"></td>
                           <td class="p-2 text-right" x-text="f.duration_s ? (f.duration_s/60).toFixed(1) : '—'"></td>
-                          <td class="p-2 text-right" x-text="Math.round(f.bytes/1024)"></td>
+                          <td class="p-2 text-right" x-text="Math.round((f.bytes||0)/1024)"></td>
                           <td class="p-2 text-right whitespace-nowrap">
                             <audio controls preload="none"
                                    :src="'api/tenants/' + detail.id + '/recordings/' + f.id"
@@ -1332,7 +1332,7 @@
           <table class="bg-white rounded shadow w-full text-sm">
             <thead class="bg-slate-100"><tr>
               <th class="p-2 text-left">Thời gian</th>
-              <th class="p-2 text-left">Hướng</th>
+              <th class="p-2 text-left">UUID</th>
               <th class="p-2 text-left">Từ → Đến</th>
               <th class="p-2 text-right">Phút</th>
               <th class="p-2"></th>
@@ -1340,9 +1340,9 @@
             <tbody>
               <template x-for="f in (recordings||[])" :key="f.id">
                 <tr class="border-t">
-                  <td class="p-2 text-xs whitespace-nowrap" x-text="new Date(f.recorded_at).toLocaleString('vi-VN')"></td>
-                  <td class="p-2 text-xs" x-text="f.direction||'—'"></td>
-                  <td class="p-2 text-xs" x-text="(f.caller_num||'?')+' → '+(f.dest_num||'?')"></td>
+                  <td class="p-2 text-xs whitespace-nowrap" x-text="new Date(f.start_stamp || f.recorded_at).toLocaleString('vi-VN')"></td>
+                  <td class="p-2 text-xs" x-text="f.call_uuid ? f.call_uuid.slice(0,8) : '—'"></td>
+                  <td class="p-2 text-xs" x-text="(f.caller_id_number||f.caller_num||'?')+' → '+(f.destination_number||f.dest_num||'?')"></td>
                   <td class="p-2 text-right" x-text="f.duration_s ? (f.duration_s/60).toFixed(1) : '—'"></td>
                   <td class="p-2 text-right whitespace-nowrap">
                     <audio controls preload="none" :src="'api/portal/recordings/' + f.id" style="height:28px;width:220px;vertical-align:middle"></audio>
@@ -1603,7 +1603,7 @@ function adminApp() {
       } catch(e) { alert('Lỗi: ' + e.message); }
     },
     async deleteRecording(f) {
-      if (!confirm('Xoá ghi âm ' + (f.ext_number||'') + ' ngày ' + new Date(f.recorded_at).toLocaleString('vi-VN') + '?')) return;
+      if (!confirm('Xoá ghi âm ' + (f.ext_number||'') + ' lúc ' + new Date(f.start_stamp || f.recorded_at).toLocaleString('vi-VN') + '?')) return;
       try {
         await api('api/tenants/' + this.detail.id + '/recordings/' + f.id, {method:'DELETE'});
         this.loadRecordings();
