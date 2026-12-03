@@ -117,12 +117,18 @@ func main() {
 	// Phase 2h — portal: list / stream own-ext recordings.
 	mux.HandleFunc("/api/portal/recordings", s.needPortalAuth(s.handlePortalRecordings))
 	mux.HandleFunc("/api/portal/recordings/", s.needPortalAuth(s.handlePortalRecordingItem))
+	// Phase 2i — VPN enrollment (public), system-wide status (superadmin),
+	// and end-user self-service code request.
+	mux.HandleFunc("/api/vpn/enroll", s.handleVPNEnroll)
+	mux.HandleFunc("/api/vpn/status", s.needAuth(s.handleVPNStatus))
+	mux.HandleFunc("/api/portal/vpn/code", s.needPortalAuth(s.handlePortalVPNCode))
 
 	addr := envDefault("LISTEN_ADDR", ":8088")
 	log.Printf("tenant-admin-api listening on %s (dev=%v)", addr, s.devMode)
 	go s.sessionSweeper(ctx)
 	go s.usageRoller(ctx)
 	go s.recordingSweeper(ctx)
+	go s.vpnHandshakeSweeper(ctx)
 	if err := http.ListenAndServe(addr, logging(mux)); err != nil {
 		log.Fatal(err)
 	}
@@ -429,6 +435,10 @@ type tenantRow struct {
 	RecordingRetentionDays int    `json:"recording_retention_days"`
 	RecordingOverflow      string `json:"recording_overflow"`
 	CDRRetentionDays       int    `json:"cdr_retention_days"`
+	// Phase 2i additions.
+	RequireTLS             bool   `json:"require_tls"`
+	VPNPeersMax            int    `json:"vpn_peers_max"`
+	VPNActivePeers         int    `json:"vpn_active_peers"`
 }
 
 func (s *server) handleTenants(w http.ResponseWriter, r *http.Request) {
@@ -471,7 +481,8 @@ func (s *server) listTenants(w http.ResponseWriter, r *http.Request, se *session
 			&t.MinutesUsedToday, &t.CallsToday, &t.ConcurrentNow, &t.ExtensionsCount,
 			&t.RecordingEnabled, &t.RecordingQuotaBytes,
 			&t.RecordingRetentionDays, &t.RecordingOverflow,
-			&t.CDRRetentionDays); err != nil {
+			&t.CDRRetentionDays,
+			&t.RequireTLS, &t.VPNPeersMax, &t.VPNActivePeers); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -497,7 +508,9 @@ const tenantListQuery = `
 	          WHERE d.tenant_id = t.id),
 	       t.recording_enabled, t.recording_quota_bytes,
 	       t.recording_retention_days, t.recording_overflow,
-	       t.cdr_retention_days
+	       t.cdr_retention_days,
+	       t.require_tls, t.vpn_peers_max,
+	       (SELECT count(*)::int FROM vpn_peers WHERE tenant_id = t.id AND revoked_at IS NULL)
 	FROM tenants t
 	LEFT JOIN tenant_call_metrics m ON m.id = t.id
 `
@@ -617,6 +630,10 @@ func (s *server) handleTenantsItem(w http.ResponseWriter, r *http.Request) {
 		s.handleRecordings(w, r, tenantID, se, parts[2:])
 	case "recording-settings":
 		s.handleRecordingSettings(w, r, tenantID, se)
+	case "vpn":
+		s.handleTenantVPN(w, r, tenantID, se, parts[2:])
+	case "vpn-settings":
+		s.handleVPNSettings(w, r, tenantID, se)
 	case "dialplan":
 		s.handleTemplates(w, r, tenantID, se, parts[2:])
 	case "limits":
@@ -651,7 +668,8 @@ func (s *server) tenantItem(w http.ResponseWriter, r *http.Request, id int, se *
 			&t.MinutesUsedToday, &t.CallsToday, &t.ConcurrentNow, &t.ExtensionsCount,
 			&t.RecordingEnabled, &t.RecordingQuotaBytes,
 			&t.RecordingRetentionDays, &t.RecordingOverflow,
-			&t.CDRRetentionDays); err != nil {
+			&t.CDRRetentionDays,
+			&t.RequireTLS, &t.VPNPeersMax, &t.VPNActivePeers); err != nil {
 			writeErr(w, http.StatusNotFound, "not found")
 			return
 		}

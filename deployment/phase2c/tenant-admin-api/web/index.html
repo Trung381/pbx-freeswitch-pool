@@ -27,6 +27,7 @@
   .danger  { background:#dc2626; color:#fff; border-radius:6px; padding:6px 14px; font-size:13px; }
   input,select,textarea { background:#fff; }
 </style>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 </head>
 <body class="bg-slate-50 text-slate-800">
 
@@ -262,7 +263,7 @@
                   </span>
                 </div>
                 <div class="border-b mb-4 text-sm flex gap-4 flex-wrap">
-                  <template x-for="tab in ['overview','extensions','dids','trunks','dialplan','media','recordings','limits','cdr','webhook']">
+                  <template x-for="tab in ['overview','extensions','dids','trunks','dialplan','media','recordings','vpn','limits','cdr','webhook']">
                     <button :class="detail.tab===tab ? 'border-b-2 border-slate-800 text-slate-800 font-medium pb-2' : 'text-slate-500 pb-2'"
                             @click="detail.tab=tab; tabChanged()" x-text="tab"></button>
                   </template>
@@ -742,6 +743,124 @@
                 </div>
 
                 <!-- LIMITS -->
+
+                <!-- VPN peers (phase 2i) -->
+                <div x-show="detail.tab==='vpn'" x-init="$watch('detail.tab', v => { if (v==='vpn') loadVPN(); })" class="space-y-3">
+                  <template x-if="me.role==='superadmin'">
+                    <div class="border rounded p-3 bg-slate-50">
+                      <h3 class="font-semibold mb-2">Chính sách (superadmin)</h3>
+                      <div class="grid grid-cols-2 gap-2 text-sm">
+                        <label class="flex items-center gap-2">
+                          <input type="checkbox" x-model="detail.require_tls" @change="saveVPNSettings()">
+                          Bắt buộc SIP TLS cho tenant này
+                        </label>
+                        <label class="flex items-center gap-2">
+                          Số thiết bị VPN tối đa:
+                          <input type="number" min="0" class="border rounded p-1 w-20" x-model.number="detail.vpn_peers_max" @change="saveVPNSettings()">
+                          <span class="text-slate-500">(0 = tắt VPN cho tenant)</span>
+                        </label>
+                      </div>
+                    </div>
+                  </template>
+
+                  <div class="flex items-center gap-2">
+                    <button class="ghostbtn" @click="openVPNCode()" :disabled="!(detail.vpn_peers_max>0)">+ Tạo code enroll</button>
+                    <button class="ghostbtn" @click="openVPNGenerate()" :disabled="!(detail.vpn_peers_max>0)" x-show="me.role==='superadmin' || me.role==='tenant_admin'">+ Tạo .conf (fallback)</button>
+                    <span class="text-sm text-slate-500">
+                      Hoạt động:
+                      <strong x-text="(vpn.peers||[]).filter(p=>!p.revoked_at).length"></strong>
+                      / <strong x-text="detail.vpn_peers_max"></strong>
+                    </span>
+                  </div>
+
+                  <table class="w-full text-sm">
+                    <thead><tr class="bg-slate-100">
+                      <th class="p-1 text-left">Thiết bị</th>
+                      <th class="p-1 text-left">Ext</th>
+                      <th class="p-1 text-left">IP VPN</th>
+                      <th class="p-1 text-left">Public key</th>
+                      <th class="p-1 text-left">Handshake</th>
+                      <th class="p-1 text-left">Trạng thái</th>
+                      <th class="p-1"></th>
+                    </tr></thead>
+                    <tbody>
+                      <template x-for="p in (vpn.peers||[])" :key="p.id">
+                        <tr class="border-t">
+                          <td class="p-1" x-text="p.device_name"></td>
+                          <td class="p-1" x-text="p.ext_number||''"></td>
+                          <td class="p-1 font-mono text-xs" x-text="p.allowed_ip"></td>
+                          <td class="p-1 font-mono text-xs" x-text="p.public_key.slice(0,10)+'…'"></td>
+                          <td class="p-1 text-xs" x-text="p.last_handshake ? new Date(p.last_handshake).toLocaleString('vi-VN') : '—'"></td>
+                          <td class="p-1 text-xs">
+                            <span x-show="p.revoked_at" class="text-red-600">THU HỒI</span>
+                            <span x-show="!p.revoked_at && p.online" class="text-green-700">● ONLINE</span>
+                            <span x-show="!p.revoked_at && !p.online" class="text-slate-500">— offline</span>
+                          </td>
+                          <td class="p-1 text-right">
+                            <button class="ghostbtn" x-show="!p.revoked_at" @click="revokePeer(p)">Thu hồi</button>
+                          </td>
+                        </tr>
+                      </template>
+                      <tr x-show="!(vpn.peers||[]).length"><td class="p-2 text-slate-500" colspan="7">Chưa có peer.</td></tr>
+                    </tbody>
+                  </table>
+
+                  <!-- enroll code modal -->
+                  <div x-show="vpn.showCode" x-cloak class="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
+                    <div class="bg-white rounded p-4 w-96 shadow-lg space-y-3">
+                      <h3 class="font-semibold">Code enroll miPhone</h3>
+                      <template x-if="!vpn.codeResult">
+                        <form @submit.prevent="submitVPNCode()" class="space-y-2">
+                          <label class="block text-sm">Ext (tuỳ chọn): <input class="w-full border rounded p-1" x-model="vpn.codeForm.ext_number" placeholder="ví dụ 1099"></label>
+                          <label class="block text-sm">Nhãn thiết bị: <input class="w-full border rounded p-1" x-model="vpn.codeForm.device_name" placeholder="iPhone-Trung"></label>
+                          <div class="flex gap-2 justify-end">
+                            <button type="button" class="ghostbtn" @click="vpn.showCode=false">Huỷ</button>
+                            <button type="submit" class="ghostbtn bg-blue-600 text-white">Tạo</button>
+                          </div>
+                        </form>
+                      </template>
+                      <template x-if="vpn.codeResult">
+                        <div class="space-y-2 text-sm">
+                          <p class="text-slate-700">Code dùng 1 lần, hết hạn <span x-text="new Date(vpn.codeResult.expires_at).toLocaleTimeString('vi-VN')"></span>:</p>
+                          <div class="font-mono text-2xl text-center bg-slate-100 py-3 rounded" x-text="vpn.codeResult.code"></div>
+                          <img class="mx-auto border" :src="qrCodeURL(vpn.codeResult.qr_payload)" width="220" height="220">
+                          <p class="text-xs text-slate-500">Quét bằng app miPhone. Code sẽ không hiện lại sau khi đóng.</p>
+                          <div class="text-right"><button class="ghostbtn" @click="vpn.showCode=false; vpn.codeResult=null; loadVPN()">Đóng</button></div>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+
+                  <!-- generated .conf modal -->
+                  <div x-show="vpn.showGen" x-cloak class="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
+                    <div class="bg-white rounded p-4 w-[32rem] shadow-lg space-y-3">
+                      <h3 class="font-semibold">Tạo .conf WireGuard (server-side)</h3>
+                      <template x-if="!vpn.genResult">
+                        <form @submit.prevent="submitVPNGen()" class="space-y-2">
+                          <label class="block text-sm">Ext (tuỳ chọn): <input class="w-full border rounded p-1" x-model="vpn.genForm.ext_number"></label>
+                          <label class="block text-sm">Nhãn thiết bị: <input class="w-full border rounded p-1" x-model="vpn.genForm.device_name" placeholder="router-vp-cn"></label>
+                          <div class="flex gap-2 justify-end">
+                            <button type="button" class="ghostbtn" @click="vpn.showGen=false">Huỷ</button>
+                            <button type="submit" class="ghostbtn bg-blue-600 text-white">Sinh</button>
+                          </div>
+                        </form>
+                      </template>
+                      <template x-if="vpn.genResult">
+                        <div class="space-y-2 text-sm">
+                          <p class="text-red-700"><strong>Chỉ hiện 1 lần.</strong> Server không lưu private key.</p>
+                          <pre class="bg-slate-100 p-2 text-xs overflow-auto max-h-64" x-text="vpn.genResult.wg_conf"></pre>
+                          <div class="flex gap-2">
+                            <a class="ghostbtn" :href="confBlobURL(vpn.genResult.wg_conf)" :download="(vpn.genResult.device_name||'peer')+'.conf'">Tải .conf</a>
+                            <button class="ghostbtn" @click="copyText(vpn.genResult.wg_conf)">Copy</button>
+                          </div>
+                          <div class="text-right"><button class="ghostbtn" @click="vpn.showGen=false; vpn.genResult=null; loadVPN()">Đóng</button></div>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+                <!-- end VPN section -->
+
                 <div x-show="detail.tab==='limits'">
                   <h3 class="text-md font-medium mb-3">Giới hạn &amp; chính sách outbound</h3>
                   <template x-if="limits">
@@ -1056,6 +1175,7 @@
           </div>
           <button @click="view='history'" class="ghostbtn" :class="view==='history'?'bg-slate-200':''">Lịch sử</button>
           <button @click="view='recordings'; loadRecordings()" class="ghostbtn" :class="view==='recordings'?'bg-slate-200':''">Ghi âm</button>
+          <button @click="view='vpn'; generatePortalVPN()" class="ghostbtn" :class="view==='vpn'?'bg-slate-200':''">Kết nối VPN</button>
           <button @click="view='settings'" class="ghostbtn" :class="view==='settings'?'bg-slate-200':''">Cài đặt</button>
           <button @click="view='directory'" class="ghostbtn" :class="view==='directory'?'bg-slate-200':''">Danh bạ</button>
           <button @click="view='password'" class="ghostbtn" :class="view==='password'?'bg-slate-200':''">Mật khẩu SIP</button>
@@ -1116,7 +1236,23 @@
           <div x-show="stateMsg" class="text-xs text-slate-600" x-text="stateMsg"></div>
         </section>
 
-        <section x-show="view==='recordings'">
+        <section x-show="view==='vpn'">
+          <h2 class="text-xl font-semibold mb-3">Kết nối VPN cho miPhone</h2>
+          <p class="text-sm text-slate-600 mb-3">Sinh code dùng 1 lần. Cài variant <strong>miPhone VPN</strong>, quét QR, bật nút VPN. Nếu vượt quota tenant hoặc tenant không bật VPN, nút sẽ trả lỗi.</p>
+          <button class="ghostbtn" @click="generatePortalVPN()">Tạo code mới</button>
+          <template x-if="vpnCode">
+            <div class="mt-3 space-y-2 text-sm">
+              <div class="font-mono text-2xl text-center bg-slate-100 py-3 rounded" x-text="vpnCode.code"></div>
+              <img class="mx-auto border" :src="qrPortalURL(vpnCode.qr_payload)" width="220" height="220">
+              <p class="text-xs text-slate-500">Code hết hạn lúc <span x-text="new Date(vpnCode.expires_at).toLocaleTimeString('vi-VN')"></span>.</p>
+            </div>
+          </template>
+          <template x-if="vpnCodeErr">
+            <p class="text-red-600 text-sm" x-text="vpnCodeErr"></p>
+          </template>
+        </section>
+
+                <section x-show="view==='recordings'">
           <h3 class="font-medium mb-2">Ghi âm của ext <span class="font-mono" x-text="me && me.ext"></span></h3>
           <p class="text-xs text-slate-500 mb-2">Bạn chỉ nghe/tải được ghi âm cuộc gọi của ext mình.</p>
           <table class="bg-white rounded shadow w-full text-sm">
@@ -1214,6 +1350,7 @@ function adminApp() {
     trunkStatus: [], trunkStatusAt: null, trunkStatusTimer: null,
     media: {files: [], total_bytes: 0, quota_bytes: 0},
     rec: {recordings: [], used_bytes: 0, quota_bytes: 0, retention_days: 0, enabled: true, overflow: 'stop', from:'', to:'', ext:'', lastCleanup: null},
+    vpn: {peers: [], showCode: false, showGen: false, codeForm: {ext_number:'', device_name:''}, genForm: {ext_number:'', device_name:''}, codeResult: null, genResult: null},
     recSettings: null,
     recUsage: [],
     rolesMatrix: [
@@ -1235,6 +1372,9 @@ function adminApp() {
       {name:'Audit log',                       sa:'toàn hệ thống',  ta:'của tenant', sup:'của tenant', eu:'—'},
       {name:'Quản lý admin users (tenant_users)', sa:'✓',          ta:'✓ (trong tenant)', sup:'—', eu:'—'},
       {name:'Đổi mật khẩu của chính mình',     sa:'✓',             ta:'✓', sup:'✓',  eu:'✓'},
+      {name:'VPN: xem peers tenant',           sa:'✓',             ta:'✓', sup:'xem',  eu:'(portal)'},
+      {name:'VPN: tạo code / .conf, thu hồi peer', sa:'✓',         ta:'✓', sup:'—',    eu:'(portal, chỉ ext mình)'},
+      {name:'VPN: đặt vpn_peers_max, require_tls', sa:'✓',         ta:'xem', sup:'xem', eu:'—'},
     ],
     webhook: {}, webhookLog: [], adminUsers: [], audit: [],
     dash: { range: '7', tenantID: '', data: null },
@@ -1248,6 +1388,83 @@ function adminApp() {
       return (n<10 ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
     },
 
+    // ---------- VPN (phase 2i) ----------
+    async loadVPN() {
+      try {
+        const data = await api('api/tenants/' + this.detail.id + '/vpn/peers');
+        this.vpn.peers = data;
+      } catch(e) { this.vpn.peers = []; }
+    },
+    openVPNCode() {
+      this.vpn.codeForm = {ext_number:'', device_name:''};
+      this.vpn.codeResult = null;
+      this.vpn.showCode = true;
+    },
+    async submitVPNCode() {
+      try {
+        this.vpn.codeResult = await api('api/tenants/' + this.detail.id + '/vpn/peers', {
+          method:'POST', body: JSON.stringify(this.vpn.codeForm)
+        });
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    openVPNGenerate() {
+      this.vpn.genForm = {ext_number:'', device_name:''};
+      this.vpn.genResult = null;
+      this.vpn.showGen = true;
+    },
+    async submitVPNGen() {
+      try {
+        this.vpn.genResult = await api('api/tenants/' + this.detail.id + '/vpn/peers/generate', {
+          method:'POST', body: JSON.stringify(this.vpn.genForm)
+        });
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async revokePeer(p) {
+      if (!confirm('Thu hồi peer "' + p.device_name + '" (' + p.allowed_ip + ')?')) return;
+      try {
+        await api('api/tenants/' + this.detail.id + '/vpn/peers/' + p.id, {method:'DELETE'});
+        this.loadVPN();
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async saveVPNSettings() {
+      const body = JSON.stringify({vpn_peers_max: this.detail.vpn_peers_max, require_tls: this.detail.require_tls});
+      try {
+        await api('api/tenants/' + this.detail.id + '/vpn-settings', {method:'PATCH', body});
+        this.loadTenantDetail(this.detail.id);
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    qrCodeURL(payload) {
+      // Render QR fully client-side so the one-time enroll code never leaves
+      // the operator's browser. qrcode-generator is loaded in <head>.
+      try {
+        const q = qrcode(0, 'M');
+        q.addData(JSON.stringify(payload));
+        q.make();
+        return q.createDataURL(5, 4);
+      } catch(e) { return ''; }
+    },
+    confBlobURL(txt) {
+      return 'data:application/x-wireguard-conf;charset=utf-8,' + encodeURIComponent(txt);
+    },
+    copyText(t) { try { navigator.clipboard.writeText(t); } catch(e) {} },
+
+
+    vpnCode: null, vpnCodeErr: '',
+    async generatePortalVPN() {
+      this.vpnCodeErr = '';
+      this.vpnCode = null;
+      try {
+        this.vpnCode = await api('api/portal/vpn/code', {method:'POST'});
+      } catch(e) { this.vpnCodeErr = 'Không tạo được code: ' + e.message; }
+    },
+    qrPortalURL(payload) {
+      try {
+        const q = qrcode(0, 'M');
+        q.addData(JSON.stringify(payload));
+        q.make();
+        return q.createDataURL(5, 4);
+      } catch(e) { return ''; }
+    },
     async loadRecordings() {
       const q = new URLSearchParams();
       if (this.rec.from) q.set('from', this.rec.from);

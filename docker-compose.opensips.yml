@@ -55,12 +55,15 @@ services:
     command: ["opensips", "-F"]
     volumes:
       - ./deployment/opensips/opensips.cfg:/etc/opensips/opensips.cfg:ro
+      - /etc/letsencrypt/live/td1.tekomi.vn:/etc/letsencrypt/live/td1.tekomi.vn:ro
+      - /etc/letsencrypt/archive/td1.tekomi.vn:/etc/letsencrypt/archive/td1.tekomi.vn:ro
     ports:
       - "5060:5060/udp"
       - "5060:5060/tcp"
       - "5080:5080/udp"
       - "5080:5080/tcp"
-      # TLS 5061 is intentionally not bound in Phase 1 — Phase 4 wires the
+      - "5061:5061/tcp"
+      # Phase 2i: TLS 5061 bound; LE cert mounted below. — Phase 4 wires the
       # wss.td1.tekomi.vn certificate and mounts it here.
     networks:
       - local_network
