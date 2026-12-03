@@ -227,7 +227,7 @@ func (s *server) uploadMedia(w http.ResponseWriter, r *http.Request, se *session
 		hex.EncodeToString(rand8), ext)
 
 	dir := tenantMediaDir(tenantID)
-	if err := os.MkdirAll(dir, 0o775); err != nil {
+	if err := mkdirForFS(dir); err != nil {
 		writeErr(w, http.StatusInternalServerError, "mkdir: "+err.Error())
 		return
 	}

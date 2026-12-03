@@ -129,6 +129,8 @@ func main() {
 	log.Printf("tenant-admin-api listening on %s (dev=%v)", addr, s.devMode)
 	go s.sessionSweeper(ctx)
 	go s.usageRoller(ctx)
+	s.ensureRecordingTree()
+	go s.recordingTreeRepair(ctx)
 	go s.recordingSweeper(ctx)
 	go s.vpnHandshakeSweeper(ctx)
 	if err := http.ListenAndServe(addr, logging(mux)); err != nil {
@@ -562,6 +564,7 @@ func (s *server) createTenant(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	_ = s.ensureTenantRecordingDir(id)
 	writeJSON(w, 201, map[string]any{"id": id, "slug": in.Slug})
 }
 
