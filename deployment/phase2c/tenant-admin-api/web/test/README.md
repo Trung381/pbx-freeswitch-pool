@@ -1,38 +1,68 @@
-# SPA smoke test
+# UI CRUD test harness
 
-The admin SPA at `deployment/phase2c/tenant-admin-api/web/index.html` is a
-single-file Alpine 3.14 app. Two bugs in phase 2i/2j/2l broke user-facing
-flows on the production host:
+A sand-boxed tenant-admin-api instance on `127.0.0.1:18088` driven by
+Playwright for every SPA CRUD flow. Nothing in this harness writes to the
+production `custompbx` database, FreeSWITCH, WireGuard or MinIO — ESL /
+MinIO / WG endpoints are deliberately pointed at nowhere so the handlers
+that touch them fail cleanly and the SPA renders an error without
+crashing.
 
-1. `saveVPNSettings` / `saveMonitorSettings` called `this.loadTenantDetail()`,
-   which did not exist.
-2. `tenantForm` / `extForm` / `trunkForm` Slug + Ext + Domain + Name inputs
-   used `:disabled="form.id"` instead of `:disabled="!!form.id"`.
-   Alpine 3.14.1 treats `undefined` as truthy for `:disabled`, so the fields
-   were disabled on "+ New ..." dialogs.
-3. The portal "Kết nối VPN" button called `generatePortalVPN()` and
-   `qrPortalURL()` which had been planted inside the admin data block.
+## Boot
 
-Phase 2m fixes all three plus a browser-driven static audit script.
+Run on the VPS (one-shot; recreates the test DB + seeds four accounts):
 
-## Running the audit
+```bash
+bash deployment/phase2c/tenant-admin-api/web/test/setup.sh
+```
 
-Opening `/pbx-admin/` and `/pbx-admin/portal/` in a browser and running
-`window.__smoke_audit__()` (defined in `web/index.html` after this patch)
-returns `{missing: []}` for both templates. Any handler referenced in
-`@click`, `@submit`, `@change`, `x-init`, or `x-effect` that is not a
-function on the active Alpine data stack is listed as "missing".
+The script:
 
-A Playwright wrapper (`tools/spa_smoke.mjs`) loads the file, mounts both
-Alpine templates via `Alpine.initTree`, and asserts both audits are clean.
-Run from the repo root:
+- drops & recreates database `custompbx_uitest` on `postgres-host`,
+  copies a schema-only dump from the real `custompbx`;
+- seeds `tenants` (default + `testco`), one `directory_domains` row per
+  tenant and a dummy `fs_instances` row (so FK constraints pass);
+- starts `tenant-admin-api-test` on `127.0.0.1:18088` with
+  `ESL_HOST=127.0.0.1:19999`, `PBX_MINIO_ENDPOINT=127.0.0.1:19998` and
+  `WG_CLI=/bin/false` (every real integration unreachable);
+- bootstraps a `superadmin` user from `INITIAL_SUPERADMIN_PASSWORD` and
+  creates `testco-admin` (tenant_admin), `testco-sup` (supervisor) and
+  extension `9001@testco.local` (end user);
+- writes all four generated passwords to `/root/pbx-uitest-creds.env`
+  (chmod 600; git-ignored path).
+
+## Run the E2E suite
+
+```bash
+source /root/pbx-uitest-creds.env
+cd deployment/phase2c/tenant-admin-api/web/test
+npm ci
+node crud_e2e.mjs
+```
+
+`crud_e2e.mjs` walks every admin + portal flow (dashboard, tenants CRUD,
+extensions, trunks, dialplan templates, media, VPN settings + code,
+monitor settings, live calls, recordings, admin users CRUD, audit,
+logout) and fails on any JS console error or unhandled rejection.
+
+## Static audit (no backend needed)
 
 ```bash
 cd deployment/phase2c/tenant-admin-api/web/test
-npm ci
-npx playwright test
+node spa_smoke.mjs
 ```
 
-(The test uses the bundled Chromium; no server needs to be running: the
-SPA source is loaded from disk and the API helper is stubbed out to return
-`{}` so forms never actually fire.)
+Mounts both Alpine templates from the on-disk `index.html` and checks
+every `@click` / `@submit` / `@change` / `x-init` / `x-effect` handler
+resolves to a function on the live data stack. Zero backend
+dependency.
+
+## Teardown
+
+```bash
+bash deployment/phase2c/tenant-admin-api/web/test/teardown.sh
+```
+
+Drops the test DB, stops the container, removes the creds file and the
+`/tmp/pbx-uitest-*` scratch paths. The real `custompbx` DB,
+`tenant-admin-api` production container, OpenSIPS, FreeSWITCH, MinIO,
+WireGuard are not touched.
