@@ -229,7 +229,7 @@
                 <h3 class="text-lg font-semibold" x-text="tenantForm?.id ? 'Sửa tenant' : 'Tạo tenant'"></h3>
                 <template x-if="tenantForm">
                   <div class="space-y-2 text-sm">
-                    <label class="block">Slug <input class="w-full border rounded p-1.5" x-model="tenantForm.slug" :disabled="tenantForm.id"></label>
+                    <label class="block">Slug <input class="w-full border rounded p-1.5" x-model="tenantForm.slug" :disabled="!!tenantForm.id"></label>
                     <label class="block">Name <input class="w-full border rounded p-1.5" x-model="tenantForm.name"></label>
                     <div class="grid grid-cols-2 gap-2">
                       <label>Quota phút<input type="number" class="w-full border rounded p-1.5" x-model.number="tenantForm.plan_minutes_quota"></label>
@@ -323,9 +323,9 @@
                       <h3 class="text-lg font-semibold" x-text="extForm?.id ? 'Sửa extension' : 'Tạo extension'"></h3>
                       <template x-if="extForm">
                         <div class="space-y-2 text-sm">
-                          <label>Ext <input class="w-full border rounded p-1.5" x-model="extForm.ext" :disabled="extForm.id"></label>
+                          <label>Ext <input class="w-full border rounded p-1.5" x-model="extForm.ext" :disabled="!!extForm.id"></label>
                           <label>Domain
-                            <select class="w-full border rounded p-1.5" x-model="extForm.domain_name" :disabled="extForm.id">
+                            <select class="w-full border rounded p-1.5" x-model="extForm.domain_name" :disabled="!!extForm.id">
                               <template x-for="d in detail.domains || []"><option x-text="d"></option></template>
                             </select>
                           </label>
@@ -440,7 +440,7 @@
                       <h3 class="text-lg font-semibold" x-text="trunkForm?.id ? 'Sửa trunk' : 'Tạo trunk'"></h3>
                       <template x-if="trunkForm">
                         <div class="space-y-2">
-                          <label>Tên <input class="w-full border rounded p-1.5" x-model="trunkForm.name" :disabled="trunkForm.id"></label>
+                          <label>Tên <input class="w-full border rounded p-1.5" x-model="trunkForm.name" :disabled="!!trunkForm.id"></label>
                           <div class="grid grid-cols-3 gap-2">
                             <label class="col-span-2">Host<input class="w-full border rounded p-1.5" x-model="trunkForm.host" placeholder="203.0.113.5 hoặc trunk.carrier.vn"></label>
                             <label>Port<input type="number" class="w-full border rounded p-1.5" x-model.number="trunkForm.port"></label>
@@ -1575,23 +1575,6 @@ function adminApp() {
     },
     copyText(t) { try { navigator.clipboard.writeText(t); } catch(e) {} },
 
-
-    vpnCode: null, vpnCodeErr: '',
-    async generatePortalVPN() {
-      this.vpnCodeErr = '';
-      this.vpnCode = null;
-      try {
-        this.vpnCode = await api('api/portal/vpn/code', {method:'POST'});
-      } catch(e) { this.vpnCodeErr = 'Không tạo được code: ' + e.message; }
-    },
-    qrPortalURL(payload) {
-      try {
-        const q = qrcode(0, 'M');
-        q.addData(JSON.stringify(payload));
-        q.make();
-        return q.createDataURL(5, 4);
-      } catch(e) { return ''; }
-    },
     async loadRecordings() {
       const q = new URLSearchParams();
       if (this.rec.from) q.set('from', this.rec.from);
@@ -1825,6 +1808,16 @@ function adminApp() {
 
     async loadTenants() {
       try { this.tenants = await api('api/tenants'); } catch(e){}
+    },
+    // Re-read one tenant from the list endpoint and merge it into the open
+    // detail view (keeps the current tab). Used after saving per-tenant settings.
+    async loadTenantDetail(id) {
+      try {
+        const list = await api('api/tenants');
+        this.tenants = list;
+        const t = list.find(x => x.id === id);
+        if (t && this.detail && this.detail.id === id) Object.assign(this.detail, t);
+      } catch(e) {}
     },
     openTenantForm(t) {
       this.tenantForm = t ? Object.assign({}, t) : {
@@ -2067,6 +2060,22 @@ function portalApp() {
     loginForm: {user:'', password:''}, loginErr: '',
     cdr: [], histDays: 7,
     directory: [], myDIDs: [], recordings: [],
+    vpnCode: null, vpnCodeErr: '',
+    async generatePortalVPN() {
+      this.vpnCodeErr = '';
+      this.vpnCode = null;
+      try {
+        this.vpnCode = await api('api/portal/vpn/code', {method:'POST'});
+      } catch(e) { this.vpnCodeErr = 'Không tạo được code: ' + e.message; }
+    },
+    qrPortalURL(payload) {
+      try {
+        const q = qrcode(0, 'M');
+        q.addData(JSON.stringify(payload));
+        q.make();
+        return q.createDataURL(5, 4);
+      } catch(e) { return ''; }
+    },
     state: { dnd:false, cfwd_mode:'none', cfwd_number:'', preferred_outbound_did: null },
     stateMsg: '',
     pwd: { old:'', new1:'', new2:'', msg:'' },
