@@ -20,7 +20,7 @@ Cập nhật: 2026-12-03.
 | Ghi âm: giao diện, hạn mức, dọn dẹp đọc từ MinIO | Đã làm ở Phase 2l (backend và giao diện đã triển khai). **Chưa ai nghe thử trong giao diện** bằng đăng nhập thật; kiểm tra bằng tay: `/pbx-admin/` → Tenants → Default Tenant → Recordings → ▶ |
 | Bảng `tenant_recordings` và endpoint quét đĩa của Phase 2h | Không còn dùng; giữ để migration còn hoàn tác được, có thể bỏ sau |
 | Ghi âm cuộc gọi **nội bộ** giữa các ext | Chưa làm (cờ `recording_enabled` đã có nhưng chưa có đường dialplan) |
-| Gateway push `miphone-pushgw`: log nhánh `onWake`, luôn đặt `miphone_ready` | Đã giao session app; chưa xong |
+| Gateway push `miphone-pushgw`: sự kiện `CUSTOM miphone::wake` từ dialplan không tới gateway (từng hoạt động ngày 2026-12-03); đã thêm log và luôn đặt `miphone_ready` | **Chưa xong.** Chưa có cuộc gọi nào đánh thức app qua FCM/APNs đầu-cuối; người duyệt store cần để app mở hoặc dùng 9197 |
 | Đồng hồ Zoiper vẫn đếm sau khi người gọi cúp | Chưa chứng minh được; FreeSWITCH đã kết thúc và gửi BYE; cần bắt gói tin khi thử lại |
 | Giám sát cuộc gọi: thông báo cho bên bị nghe, lời nhắc cho supervisor, báo lỗi khi supervisor chưa đăng ký | Chờ quyết định (một số quy định yêu cầu thông báo) |
 | Hộp thoại cảnh báo trước khi bật `require_tls` (liệt kê thiết bị còn dùng UDP/TCP) | API `registrations-insecure` đã có; chưa có giao diện |
@@ -45,3 +45,7 @@ Bản sao `/opt/pbx-freeswitch-pool` trên VPS có hai sửa đổi chưa commit
 vào lúc 15:47 (giờ VPS) ngày 2026-12-03: thêm dải `49.213.78.90–92` (ghi chú trong code: "Zalo Cloud Connect") vào điều kiện trunk
 tin cậy của `opensips.cfg` và mảng `PROVIDERS` của `pbx-firewall.sh` trong repo. Firewall đang chạy chưa có các IP
 này. Xác minh nguồn gốc trước khi áp dụng.
+
+## Sự cố vận hành đã gặp (2026-12-08)
+- VPS 2 CPU bị quá tải (load 11–14, đọc đĩa 430 MB/s) do container `pbx-observability-tempo-1` (giới hạn bộ nhớ 192 MB, tự khởi động lại 17 lần). Đã dừng và tắt tự khởi động. Muốn bật lại phải nâng giới hạn bộ nhớ trước.
+- Nhật ký cuộc gọi (CDR) của FreeSWITCH báo lỗi chèn khi biến kênh chứa ngoặc đơn hoặc ký tự không phải UTF-8 (`mod_cdr_pg_csv`); chỉ mất bản ghi CDR của cuộc gọi đó.

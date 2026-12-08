@@ -71,3 +71,43 @@ Cách hoàn tác: ghi lại nội dung cũ vào `dialplan_actions` id 42 rồi k
 4. Dòng `miphone-wake … live= push=` có xuất hiện không; log gateway
    `docker logs --since 10m miphone-pushgw`.
 5. Người gọi có cúp sớm không (`ORIGINATOR_CANCEL`) và sau bao lâu.
+
+## 6. Nhiều tenant: dial-string và dialplan wake riêng (Phase 2p)
+
+### 6.1 `dial-string` của mỗi domain
+Mỗi dòng `directory_domains` phải có tham số `dial-string` trong `directory_domain_parameters`. Thiếu tham số này, FreeSWITCH trả
+`MANDATORY_IE_MISSING` khi gọi `user/<ext>@<domain>` (gọi nội bộ, `bridge`, callback đều hỏng). Giá trị chuẩn, giống `td1.tekomi.vn`:
+
+```
+{sip_invite_domain=${dialed_domain},presence_id=${dialed_user}@${dialed_domain}}${sofia_contact(internal/${dialed_user}@${dialed_domain})}
+```
+
+Từ Phase 2p, `tenant-admin-api` tự đảm bảo điều này (`ensureDialStringForAllDomains`): chạy lúc khởi động và ở cuối `createTenant`,
+idempotent (`ON CONFLICT DO NOTHING`). Test: `TestEnsureDialString` (`dial_string_test.go`, cần `DP_TEST_DSN` trỏ vào CSDL thử cô lập).
+
+### 6.2 Dialplan wake theo tenant
+Chỉ `Local_Extension` (tenant mặc định, domain `td1.tekomi.vn`) có sẵn đoạn Lua đánh thức. Tenant khác cần một extension song song trong
+ngữ cảnh `default` (ví dụ `Local_Extension_demo`, điều kiện `^(11[0-9]{2})$`), vì:
+- bridge `user/$1@demo.local` cần dial-string của domain đó;
+- gateway push khóa token theo `user@domain`, nên header `wake-domain` phải đúng domain;
+- `sofia status profile internal reg $1` không lọc domain, phải dùng `reg $1@<domain>` để không đếm nhầm thiết bị khi trùng số máy giữa các tenant.
+
+Khuôn mẫu: `set hangup_after_bridge=true`, `set originate_timeout=45`, Lua (bản sao của `Local_Extension` với 3 chỗ thay domain), `bridge user/$1@<domain>`.
+Logic chờ giữ nguyên: có thiết bị sống thì đổ chuông ngay; chỉ toàn thiết bị push thì chờ tối đa 5 giây.
+
+### 6.3 Số echo 9196 và gọi lại 9197 của tenant demo
+- `9196`: answer, phát lời chào, `echo`.
+- `9197`: dialplan hẹn gọi lại sau 5 giây bằng **biểu thức** trong `set`, không phải ứng dụng `sched_api` (FreeSWITCH báo `Invalid Application sched_api`):
+
+```
+set       cb_sched=${sched_api(+5 none originate {origination_caller_id_number=9197,origination_caller_id_name=Echo_callback}user/${caller_id_number}@demo.local &echo())}
+answer
+playback  tone_stream://%(1000,0,400)
+hangup    NORMAL_CLEARING
+```
+Lệnh hẹn giờ phải đứng **trước** `hangup`, nếu không nó không bao giờ chạy. Log `set(cb_sched=+OK Added: N)` là kết quả của biểu thức, không phải lỗi.
+
+### 6.4 Lỗi cột NULL trong `dialplan_conditions`
+Điều kiện dialplan có cột chuỗi NULL (break, regex, hour, mday, ...) làm custompbx không nạp extension đó, cuộc gọi trả `404 NO_ROUTE_DESTINATION`.
+Các cột này giờ có `DEFAULT ''`, và code tạo template/gán DID ghi rõ chuỗi rỗng (Phase 2o). Khi sửa dialplan bằng SQL luôn dùng `''`, không dùng NULL,
+rồi `docker restart custompbx-host` và thử bằng `originate loopback/<số>/default &park`.
