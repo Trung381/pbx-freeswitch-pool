@@ -71,6 +71,7 @@ func main() {
 	if err := s.ensureBootstrapAdmin(ctx); err != nil {
 		log.Fatalf("bootstrap admin: %v", err)
 	}
+	s.ensureDialStringForAllDomains(ctx)
 
 	mux := http.NewServeMux()
 	// Static UI. The SPA has two routes (admin at / and end-user at /portal/)
@@ -537,6 +538,49 @@ type tenantCreateReq struct {
 	WebhookEvents      []string `json:"webhook_events"`
 }
 
+
+// FS internal profile needs the `dial-string` parameter on every
+// directory_domain, or originate/bridge to user/<ext>@<domain> fails with
+// MANDATORY_IE_MISSING. Mirror the td1.tekomi.vn production value exactly.
+const dialStringValue = "{sip_invite_domain=${dialed_domain},presence_id=${dialed_user}@${dialed_domain}}${sofia_contact(internal/${dialed_user}@${dialed_domain})}"
+
+// ensureDialStringForAllDomains inserts the dial-string parameter for any
+// directory_domain that is missing it. Safe to call at startup and after
+// a tenant create. Uses ON CONFLICT so a repeat is a no-op.
+func (s *server) ensureDialStringForAllDomains(ctx context.Context) {
+	rows, err := s.db.Query(ctx, `
+		SELECT d.id FROM directory_domains d
+		WHERE NOT EXISTS (
+		  SELECT 1 FROM directory_domain_parameters p
+		  WHERE p.parent_id = d.id AND p.name = 'dial-string'
+		)`)
+	if err != nil {
+		log.Printf("ensureDialStringForAllDomains query: %v", err)
+		return
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		_, err := s.db.Exec(ctx, `
+			INSERT INTO directory_domain_parameters
+			    (parent_id, position, enabled, name, value, description)
+			VALUES ($1, 1, TRUE, 'dial-string', $2, '')
+			ON CONFLICT DO NOTHING`, id, dialStringValue)
+		if err != nil {
+			log.Printf("ensureDialStringForAllDomains insert dom=%d: %v", id, err)
+			continue
+		}
+		log.Printf("ensureDialStringForAllDomains: added dial-string to directory_domains id=%d", id)
+	}
+}
+
 func (s *server) createTenant(w http.ResponseWriter, r *http.Request) {
 	var in tenantCreateReq
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -565,6 +609,7 @@ func (s *server) createTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.ensureTenantRecordingDir(id)
+	s.ensureDialStringForAllDomains(r.Context())
 	writeJSON(w, 201, map[string]any{"id": id, "slug": in.Slug})
 }
 
