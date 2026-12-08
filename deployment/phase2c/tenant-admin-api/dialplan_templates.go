@@ -464,8 +464,15 @@ func (s *server) generateTemplateDialplan(ctx context.Context, tx pgx.Tx, tenant
 	}
 	var condID int
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO dialplan_conditions (position, extension_id, field, expression, enabled, break)
-		VALUES (1, $1, 'destination_number', $2, true, 'on-false')
+		INSERT INTO dialplan_conditions
+		    (position, extension_id, field, expression, enabled, break,
+		     regex, hour, mday, mon, mweek, wday,
+		     date_time, time_of_day, year, minute, week, yday,
+		     minday, tz_offset, dst)
+		VALUES (1, $1, 'destination_number', $2, true, 'on-false',
+		        '', '', '', '', '', '',
+		        '', '', '', '', '', '',
+		        '', '', '')
 		RETURNING id`, extID, trigger).Scan(&condID); err != nil {
 		return 0, err
 	}

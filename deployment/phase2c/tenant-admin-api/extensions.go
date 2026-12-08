@@ -507,8 +507,16 @@ func (s *server) assignDIDInbound(w http.ResponseWriter, r *http.Request, se *se
 	}
 	var condID int
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO dialplan_conditions (position, extension_id, field, expression, enabled)
-		VALUES (1, $1, 'destination_number', $2, true) RETURNING id
+		INSERT INTO dialplan_conditions
+		    (position, extension_id, field, expression, enabled,
+		     break, regex, hour, mday, mon, mweek, wday,
+		     date_time, time_of_day, year, minute, week, yday,
+		     minday, tz_offset, dst)
+		VALUES (1, $1, 'destination_number', $2, true,
+		        '', '', '', '', '', '', '',
+		        '', '', '', '', '', '',
+		        '', '', '')
+		RETURNING id
 	`, extensionID, "^"+number+"$").Scan(&condID); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
