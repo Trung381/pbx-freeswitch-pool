@@ -472,6 +472,7 @@
                       <option value="did_forward">DID forward</option>
                       <option value="ring_group">Ring group</option>
                       <option value="business_hours">Business hours</option>
+                      <option value="timed_ring">Đổ chuông theo khung giờ</option>
                       <option value="ivr">IVR</option>
                     </select>
                     <button x-show="canWrite()" @click="openTplForm(null, newTplKind)" class="primary">+ New</button>
@@ -554,6 +555,48 @@
                               <div class="grid grid-cols-2 gap-2">
                                 <label>Closed target kind<select class="w-full border rounded p-1.5" x-model="tplForm.config.closed_target.kind"><option>ext</option><option>number</option></select></label>
                                 <label>Closed target val<input class="w-full border rounded p-1.5" x-model="tplForm.config.closed_target.val"></label>
+                              </div>
+                            </div>
+                          </template>
+
+                          <template x-if="tplForm.kind==='timed_ring'">
+                            <div class="space-y-3">
+                              <label>Trigger (mã để gán DID vào, vd vcc_main)<input class="w-full border rounded p-1.5" x-model="tplForm.config.trigger" placeholder="vcc_main"></label>
+                              <label>Múi giờ<input class="w-full border rounded p-1.5" x-model="tplForm.config.timezone" placeholder="Asia/Ho_Chi_Minh"></label>
+                              <p class="text-xs text-slate-500">Hệ thống dùng <b>khung đầu tiên</b> khớp với ngày và giờ hiện tại. Để trống giờ = cả ngày, nên đặt khung đó ở cuối làm khung mặc định. Giờ kết thúc nhỏ hơn giờ bắt đầu = qua đêm (vd 22:00 → 06:00). Trong mỗi khung, các nhóm đổ chuông lần lượt: ext trong cùng nhóm đổ cùng lúc, hết số giây mà chưa ai nghe thì sang nhóm kế.</p>
+                              <template x-for="(f, fi) in tplForm.config.frames" :key="fi">
+                                <div class="border rounded p-2 space-y-2 bg-slate-50">
+                                  <div class="flex items-center gap-2">
+                                    <b x-text="'Khung ' + (fi+1)"></b>
+                                    <input class="border rounded p-1 flex-1" placeholder="Tên khung (tuỳ chọn)" x-model="f.name">
+                                    <button type="button" class="ghostbtn text-red-600" @click="tplForm.config.frames.splice(fi,1)">Xoá khung</button>
+                                  </div>
+                                  <div class="grid grid-cols-2 gap-2">
+                                    <label>Từ giờ<input type="time" class="w-full border rounded p-1.5" x-model="f.from"></label>
+                                    <label>Đến giờ<input type="time" class="w-full border rounded p-1.5" x-model="f.to"></label>
+                                  </div>
+                                  <div class="flex flex-wrap gap-3">
+                                    <template x-for="d in [1,2,3,4,5,6,7]" :key="d">
+                                      <label class="flex items-center gap-1"><input type="checkbox" :checked="(f.days||[]).includes(d)" @change="tplToggleDay(f, d)"><span x-text="d===7 ? 'CN' : 'T' + (d+1)"></span></label>
+                                    </template>
+                                  </div>
+                                  <template x-for="(st, si) in f.stages" :key="si">
+                                    <div class="flex items-end gap-2">
+                                      <label class="flex-1"><span x-text="'Nhóm ' + (si+1) + ' (ext cách nhau dấu phẩy)'"></span>
+                                        <input class="w-full border rounded p-1.5" :value="(st.exts||[]).join(',')" @input="st.exts = $event.target.value.split(',').map(x=>x.trim()).filter(Boolean)" placeholder="1201,1202"></label>
+                                      <label class="w-24">Giây<input type="number" min="5" max="120" class="w-full border rounded p-1.5" x-model.number="st.seconds"></label>
+                                      <button type="button" class="ghostbtn text-red-600" @click="f.stages.splice(si,1)">✕</button>
+                                    </div>
+                                  </template>
+                                  <button type="button" class="ghostbtn" @click="f.stages.push({exts:[], seconds:20})">+ Thêm nhóm</button>
+                                </div>
+                              </template>
+                              <button type="button" class="ghostbtn" @click="tplForm.config.frames.push({name:'', days:[1,2,3,4,5,6,7], from:'', to:'', stages:[{exts:[], seconds:20}]})">+ Thêm khung giờ</button>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Không ai nghe thì<select class="w-full border rounded p-1.5" x-model="tplForm.config.fallback.kind">
+                                  <option value="">Kết thúc cuộc gọi</option><option value="voicemail">Hộp thư thoại</option><option value="ext">Chuyển ext</option><option value="hangup">Ngắt máy</option>
+                                </select></label>
+                                <label>Giá trị (ext)<input class="w-full border rounded p-1.5" x-model="tplForm.config.fallback.val" placeholder="1201"></label>
                               </div>
                             </div>
                           </template>
@@ -1727,10 +1770,16 @@ function adminApp() {
         ring_group: {trigger:'', exts:[], strategy:'simultaneous', ring_seconds:30, fallback:{kind:'', val:''}},
         business_hours: {trigger:'', timezone:'Asia/Ho_Chi_Minh', open_hours:[], holidays:[], open_target:{kind:'ext',val:''}, closed_target:{kind:'ext',val:''}},
         ivr: {trigger:'', greeting_file:'', timeout_ms:5000, keys:{}, default:{kind:'ext', val:''}},
+        timed_ring: {trigger:'', timezone:'Asia/Ho_Chi_Minh', frames:[{name:'', days:[1,2,3,4,5,6,7], from:'', to:'', stages:[{exts:[], seconds:20}]}], fallback:{kind:'', val:''}},
       };
       this.tplForm = t ? Object.assign({}, t, {config: Object.assign(skeletons[kind], t.config || {})}) : {
         name:'', kind, enabled:true, config: skeletons[kind],
       };
+    },
+    tplToggleDay(f, d) {
+      f.days = f.days || [];
+      const i = f.days.indexOf(d);
+      if (i >= 0) f.days.splice(i, 1); else { f.days.push(d); f.days.sort(); }
     },
     async saveTpl() {
       const t = this.tplForm; this.tplForm = null;
@@ -1914,12 +1963,12 @@ function adminApp() {
       catch(err){ alert(err.message); }
     },
     async assignDID(d) {
-      const ext = prompt('Gán ' + d.number + ' tới ext nào? (ví dụ 1099)');
+      const ext = prompt('Gán ' + d.number + ' tới ext hoặc trigger của mẫu dialplan nào? (ví dụ 1099 hoặc vcc_main)');
       if (!ext) return;
       try {
         await api('api/tenants/' + this.detail.id + '/dids/' + d.id + '/assign',
                  {method:'POST', body: JSON.stringify({to_ext: ext})});
-        alert('OK — nhớ restart custompbx-host để FS nạp dialplan mới.');
+        alert('Đã lưu — hệ thống sẽ tự áp dụng trong khoảng 1 phút (khi không có cuộc gọi đang diễn ra).');
       } catch(e){ alert(e.message); }
     },
     openDIDForm() {

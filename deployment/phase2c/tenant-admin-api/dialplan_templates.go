@@ -278,7 +278,7 @@ func (s *server) saveTemplate(w http.ResponseWriter, r *http.Request, se *sessio
 		return
 	}
 	switch in.Kind {
-	case "did_forward", "ring_group", "business_hours", "ivr":
+	case "did_forward", "ring_group", "business_hours", "ivr", "timed_ring":
 	default:
 		writeErr(w, http.StatusBadRequest, "kind unsupported")
 		return
@@ -361,7 +361,7 @@ func (s *server) saveTemplate(w http.ResponseWriter, r *http.Request, se *sessio
 		map[string]any{"kind": in.Kind, "name": in.Name})
 	writeJSON(w, 200, map[string]any{
 		"id": rowID, "dialplan_ext_id": extID,
-		"note": "run `docker restart custompbx-host` for FS to see the new dialplan",
+		"note": "sẽ tự áp dụng trong ≤ 1 phút (khi không có cuộc gọi đang diễn ra)",
 	})
 }
 
@@ -530,6 +530,15 @@ func templateTrigger(kind string, cfg json.RawMessage) (string, error) {
 			return "", errors.New("ivr.trigger invalid")
 		}
 		return "^" + regexp.QuoteMeta(c.Trigger) + "$", nil
+	case "timed_ring":
+		var c struct {
+			Trigger string `json:"trigger"`
+		}
+		_ = json.Unmarshal(cfg, &c)
+		if !ringGrpSlug.MatchString(c.Trigger) {
+			return "", errors.New("timed_ring.trigger invalid")
+		}
+		return "^" + regexp.QuoteMeta(c.Trigger) + "$", nil
 	}
 	return "", errors.New("unsupported kind")
 }
@@ -547,6 +556,8 @@ func generateActions(ctx context.Context, s *server, tenantID int, kind, name st
 		return compileBusinessHours(ctx, s, tenantID, cfg)
 	case "ivr":
 		return compileIVR(ctx, s, tenantID, cfg)
+	case "timed_ring":
+		return compileTimedRing(ctx, s, tenantID, cfg)
 	}
 	return nil, errors.New("unsupported kind")
 }
@@ -610,19 +621,27 @@ func compileRingGroup(ctx context.Context, s *server, tenantID int, cfg json.Raw
 	if c.RingSeconds < 5 || c.RingSeconds > 180 {
 		c.RingSeconds = 30
 	}
-	sep := ","
-	if c.Strategy == "sequential" {
-		sep = "|"
+	if c.RingSeconds > 120 {
+		c.RingSeconds = 120
 	}
-	dial := []string{}
-	for _, e := range c.Exts {
-		dial = append(dial, "user/"+e+"@${domain_name}")
+	// One frame (every day, all day). simultaneous = one stage with every ext; sequential = one stage per
+	// ext. Same Lua as timed_ring, so sleeping phones are woken by push before they are rung.
+	frame := timedRingFrame{}
+	if c.Strategy == "sequential" {
+		for _, e := range c.Exts {
+			frame.Stages = append(frame.Stages, timedRingStage{Exts: []string{e}, Seconds: c.RingSeconds})
+		}
+	} else {
+		frame.Stages = []timedRingStage{{Exts: c.Exts, Seconds: c.RingSeconds}}
+	}
+	tr := timedRingCfg{Timezone: "Asia/Ho_Chi_Minh", Frames: []timedRingFrame{frame}}
+	if err := validateTimedRing(&tr); err != nil {
+		return nil, err
 	}
 	actions := []dialplanAction{
 		{"set", "tenant_id=" + strconv.Itoa(tenantID)},
-		{"set", "call_timeout=" + strconv.Itoa(c.RingSeconds)},
 		{"set", "hangup_after_bridge=true"},
-		{"bridge", strings.Join(dial, sep)},
+		{"lua", luaForTimedRing(&tr)},
 	}
 	// Fallback — only if the bridge failed (NORMAL_UNSPECIFIED).
 	if c.Fallback.Kind != "" {

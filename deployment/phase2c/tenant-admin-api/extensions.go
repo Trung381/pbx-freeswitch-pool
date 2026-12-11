@@ -285,7 +285,7 @@ func (s *server) createExtension(w http.ResponseWriter, r *http.Request, se *ses
 	writeJSON(w, 201, map[string]any{
 		"id": extID, "ext": in.Ext, "domain": in.DomainName,
 		"password": pw, // returned ONCE, never again
-		"note":     "run `docker restart custompbx-host` for FS to see the new extension",
+		"note":     "sẽ tự áp dụng trong ≤ 1 phút (khi không có cuộc gọi đang diễn ra)",
 	})
 }
 
@@ -444,6 +444,10 @@ func (s *server) assignDIDInbound(w http.ResponseWriter, r *http.Request, se *se
 		writeErr(w, http.StatusBadRequest, "bad json")
 		return
 	}
+	if !destExtRE.MatchString(in.ToExt) {
+		writeErr(w, http.StatusBadRequest, "to_ext must be an ext number or a template trigger (letters, digits, _)")
+		return
+	}
 	ctx := r.Context()
 	var number string
 	var didTenant int
@@ -554,6 +558,6 @@ func (s *server) assignDIDInbound(w http.ResponseWriter, r *http.Request, se *se
 		map[string]any{"did_number": number, "to_ext": in.ToExt})
 	writeJSON(w, 200, map[string]any{
 		"ok": "1",
-		"note": "run `docker restart custompbx-host` for the dialplan change to take effect",
+		"note": "sẽ tự áp dụng trong ≤ 1 phút (khi không có cuộc gọi đang diễn ra)",
 	})
 }

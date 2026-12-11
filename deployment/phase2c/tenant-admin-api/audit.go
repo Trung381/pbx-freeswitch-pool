@@ -48,6 +48,9 @@ func (s *server) writeAudit(ctx context.Context, e auditEntry) {
 // auditFromSession fills the actor_* fields and remote addr from the active
 // admin session, then writes the entry.
 func (s *server) auditFromSession(r *http.Request, se *session, action, targetKind, targetID string, detail map[string]any) {
+	if needsApply(action) {
+		markDialplanDirty()
+	}
 	e := auditEntry{
 		ActorUserID: &se.UserID,
 		ActorName:   se.Username,
