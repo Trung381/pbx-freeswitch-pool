@@ -70,7 +70,7 @@ func TestLuaForTimedRing(t *testing.T) {
 	for _, want := range []string{
 		"from=480,to=1050,days={[1]=true,[2]=true,[3]=true,[4]=true,[5]=true,}",
 		"{secs=20,exts={'1201','1202',}}", "{secs=30,exts={'1203','1204',}}",
-		"from=1320,to=360", "strftime_tz Asia/Ho_Chi_Minh %u %H %M", "miphone::wake", "continue_on_fail",
+		"from=1320,to=360", "strftime_tz Asia/Ho_Chi_Minh %u %H %M", "miphone::wake", "continue_on_fail", "show channels like", "skip busy",
 	} {
 		if !strings.Contains(l, want) {
 			t.Errorf("lua missing %q", want)
