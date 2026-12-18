@@ -1,0 +1,14 @@
+<include>
+  <gateway name="oneconnect">
+    <param name="username" value="oneconnect"/>
+    <param name="password" value="nopass"/>
+    <param name="proxy" value="125.212.225.105:33333"/>
+    <param name="realm" value="125.212.225.105:33333"/>
+    <param name="register" value="false"/>
+    <param name="retry-seconds" value="30"/>
+    <param name="ping" value="25"/>
+    <param name="caller-id-in-from" value="true"/>
+    <param name="extension-in-contact" value="true"/>
+    <param name="context" value="public"/>
+  </gateway>
+</include>

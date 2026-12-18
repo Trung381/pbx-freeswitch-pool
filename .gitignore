@@ -48,3 +48,8 @@ coverage/
 *.dump
 *.sql
 src/custompbx/cweb/cweb.go
+
+# DB snapshots and sensitive backups
+/backups/
+*.sql.gz
+/root/pbx-uitest-creds.env

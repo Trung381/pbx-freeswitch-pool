@@ -1,0 +1,74 @@
+# Phase 2c overlay. Layered after multitenant:
+#
+#   docker compose \
+#       -f docker-compose.yml \
+#       -f docker-compose.opensips.yml \
+#       -f docker-compose.multitenant.yml \
+#       -f docker-compose.phase2c.yml \
+#       up -d
+#
+# Adds:
+#   * phase2c-init     — applies 05_tenant_admin.sql + 06_quota_guard.sql once.
+#   * tenant-admin-api — Go HTTP API + embedded Alpine.js UI on :8088.
+#   * tenant-admin-proxy — nginx in front of tenant-admin-api + Grafana,
+#     publishing a single HTTPS surface at pbx-admin.<domain>. Grafana is
+#     reached via /grafana/ with auth.proxy mapping of the logged-in user.
+
+services:
+  phase2c-init:
+    image: postgres:16
+    restart: "no"
+    depends_on:
+      multitenant-init:
+        condition: service_completed_successfully
+    environment:
+      PGHOST: postgres
+      PGUSER: custompbx
+      PGPASSWORD: custompbx
+      PGDATABASE: custompbx
+    volumes:
+      - ./deployment/phase2c/05_tenant_admin.sql:/sql/05_tenant_admin.sql:ro
+      - ./deployment/phase2c/06_quota_guard.sql:/sql/06_quota_guard.sql:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        until pg_isready -h postgres -U custompbx; do sleep 1; done
+        for f in 05_tenant_admin 06_quota_guard; do
+          echo "applying $$f.sql"
+          psql -v ON_ERROR_STOP=1 -f /sql/$$f.sql
+        done
+    networks:
+      - local_network
+
+  tenant-admin-api:
+    container_name: tenant-admin-api
+    build:
+      context: ./deployment/phase2c/tenant-admin-api
+    restart: always
+    depends_on:
+      phase2c-init:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql://custompbx:custompbx@postgres:5432/custompbx
+      LISTEN_ADDR: ":8088"
+      SESSION_TTL: "12h"
+      # Set INITIAL_SUPERADMIN_PASSWORD in the host environment the first time
+      # you bring this stack up; remove it (edit the .env, redeploy) once the
+      # bootstrap superadmin has rotated the password through the UI.
+      INITIAL_SUPERADMIN_PASSWORD: "${INITIAL_SUPERADMIN_PASSWORD:-}"
+    networks:
+      - local_network
+
+  tenant-admin-proxy:
+    container_name: tenant-admin-proxy
+    image: nginx:1.27-alpine
+    restart: always
+    depends_on:
+      tenant-admin-api:
+        condition: service_started
+    volumes:
+      - ./deployment/phase2c/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "8089:80"
+    networks:
+      - local_network

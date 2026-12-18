@@ -1,0 +1,12 @@
+{
+  "name": "tenant-admin-ui-smoke",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "test": "node spa_smoke.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.47.0"
+  }
+}

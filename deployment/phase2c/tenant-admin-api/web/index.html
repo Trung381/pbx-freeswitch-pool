@@ -1,0 +1,2185 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tenant Admin — Tekomi PBX</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.3/chart.umd.min.js"></script>
+<style>
+  body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+  .pill { display:inline-block; padding:2px 8px; border-radius:9999px; font-size:11px; font-weight:500; }
+  .kpi { background:#fff; border-radius:8px; padding:14px 16px; box-shadow:0 1px 2px rgba(0,0,0,.05); }
+  .kpi-label { font-size:11px; color:#64748b; text-transform:uppercase; letter-spacing:.05em; }
+  .kpi-value { font-size:22px; font-weight:600; color:#0f172a; margin-top:2px; }
+  .kpi-foot  { font-size:11px; color:#94a3b8; margin-top:2px; }
+  .bar { height:8px; border-radius:4px; background:#e2e8f0; overflow:hidden; }
+  .bar > span { display:block; height:100%; background:#0ea5e9; }
+  .bar.warn > span { background:#f59e0b; }
+  .bar.crit > span { background:#ef4444; }
+  table.cdr th, table.cdr td { padding:6px 10px; font-size:12px; }
+  table.cdr tr { border-bottom:1px solid #f1f5f9; }
+  .ghostbtn { padding:4px 10px; font-size:12px; border:1px solid #cbd5e1; border-radius:6px; }
+  .ghostbtn:hover { background:#f1f5f9; }
+  .primary { background:#0f172a; color:#fff; border-radius:6px; padding:6px 14px; font-size:13px; }
+  .primary:hover { background:#1e293b; }
+  .danger  { background:#dc2626; color:#fff; border-radius:6px; padding:6px 14px; font-size:13px; }
+  input,select,textarea { background:#fff; }
+</style>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-800">
+
+<!-- ========== MODE-SWITCH SHELL ============================================
+     This SPA serves two audiences:
+       - /pbx-admin/           → Admin SPA (superadmin / tenant_admin / supervisor)
+       - /pbx-admin/portal/    → End-user portal (ext + SIP password)
+     Mode is picked at page load from the URL.
+-->
+<div id="shell"></div>
+
+<!-- ========== ADMIN APP ==================================================== -->
+<template id="tmpl-admin-app">
+  <div x-data="adminApp()" x-init="init()" class="min-h-screen">
+    <!-- Login -->
+    <template x-if="!me">
+      <div class="min-h-screen grid place-items-center">
+        <form @submit.prevent="login()" class="bg-white rounded-xl shadow p-8 w-96 space-y-4">
+          <h1 class="text-xl font-semibold">Tekomi PBX — Admin</h1>
+          <p class="text-xs text-slate-500">Dành cho superadmin / tenant_admin / supervisor.
+            Người dùng ext thường vào cổng
+            <a class="text-sky-600 underline" href="portal/">cá nhân tại đây</a>.</p>
+          <input x-model="loginForm.username" placeholder="Username" class="w-full border rounded p-2" autofocus>
+          <input x-model="loginForm.password" type="password" placeholder="Password" class="w-full border rounded p-2">
+          <button class="w-full py-2 rounded bg-slate-800 text-white">Sign in</button>
+          <div x-show="loginErr" class="text-red-600 text-sm" x-text="loginErr"></div>
+        </form>
+      </div>
+    </template>
+
+    <template x-if="me">
+      <div class="flex">
+        <aside class="w-56 h-screen sticky top-0 bg-slate-900 text-slate-100 p-4 space-y-1 overflow-y-auto">
+          <div class="font-semibold text-lg mb-4">PBX Admin</div>
+          <template x-for="t in nav" :key="t.id">
+            <button @click="view = t.id"
+                    :class="view === t.id ? 'bg-slate-700' : 'hover:bg-slate-800'"
+                    class="w-full text-left px-3 py-2 rounded text-sm flex items-center gap-2">
+              <span x-text="t.icon"></span><span x-text="t.label"></span>
+            </button>
+          </template>
+          <div class="pt-4 mt-4 border-t border-slate-700 text-xs">
+            <div class="opacity-70 truncate" x-text="me.username"></div>
+            <div class="opacity-50" x-text="me.role + (me.tenant_slug ? ' · ' + me.tenant_slug : '')"></div>
+            <button @click="view='account'" class="mt-2 text-slate-300 hover:text-white">Account</button><br>
+            <button @click="logout()" class="mt-1 text-slate-300 hover:text-white">Sign out</button>
+          </div>
+        </aside>
+
+        <main class="flex-1 p-6 max-w-7xl">
+
+          <!-- Dashboard -->
+          <section x-show="view === 'dashboard'">
+            <h2 class="text-xl font-semibold mb-4">Dashboard</h2>
+            <div class="flex items-center gap-3 mb-4 text-sm">
+              <label>Khoảng: </label>
+              <select x-model="dash.range" @change="loadDash()" class="border rounded p-1">
+                <option value="today">Hôm nay</option>
+                <option value="7">7 ngày</option>
+                <option value="30">30 ngày</option>
+                <option value="90">90 ngày</option>
+                <option value="all">Tất cả</option>
+              </select>
+              <template x-if="me.role === 'superadmin'">
+                <select x-model="dash.tenantID" @change="loadDash()" class="border rounded p-1">
+                  <option value="">Toàn hệ thống</option>
+                  <template x-for="t in tenants" :key="t.id">
+                    <option :value="t.id" x-text="t.slug + ' · ' + t.name"></option>
+                  </template>
+                </select>
+              </template>
+              <button @click="loadDash()" class="ghostbtn">↻</button>
+            </div>
+
+            <template x-if="dash.data">
+              <div>
+                <div class="grid grid-cols-2 md:grid-cols-6 gap-3 mb-4">
+                  <div class="kpi"><div class="kpi-label">Cuộc gọi</div>
+                    <div class="kpi-value" x-text="dash.data.totals.calls"></div></div>
+                  <div class="kpi"><div class="kpi-label">Vào</div>
+                    <div class="kpi-value" x-text="dash.data.totals.inbound"></div></div>
+                  <div class="kpi"><div class="kpi-label">Ra</div>
+                    <div class="kpi-value" x-text="dash.data.totals.outbound"></div></div>
+                  <div class="kpi"><div class="kpi-label">Trả lời</div>
+                    <div class="kpi-value" x-text="dash.data.totals.answered"></div>
+                    <div class="kpi-foot">ASR <span x-text="dash.data.totals.asr.toFixed(1)"></span>%</div></div>
+                  <div class="kpi"><div class="kpi-label">Phút</div>
+                    <div class="kpi-value" x-text="dash.data.totals.minutes.toFixed(1)"></div></div>
+                  <div class="kpi"><div class="kpi-label">Đồng thời</div>
+                    <div class="kpi-value" x-text="dash.data.totals.in_flight"></div></div>
+                </div>
+
+                <template x-if="dash.data.quota && dash.data.quota.plan_minutes_quota !== undefined && dash.tenantID !== ''">
+                  <div class="bg-white rounded shadow p-4 mb-4">
+                    <div class="font-medium mb-2 text-sm">Quota hôm nay</div>
+                    <div class="grid grid-cols-3 gap-6 text-xs">
+                      <div>
+                        <div class="flex justify-between"><span>Phút</span>
+                          <span x-text="dash.data.quota.minutes_used.toFixed(1) + ' / ' + (dash.data.quota.plan_minutes_quota || '∞')"></span></div>
+                        <div class="bar mt-1" :class="barClass(dash.data.quota.minutes_pct)">
+                          <span :style="'width:' + Math.min(100, dash.data.quota.minutes_pct) + '%'"></span></div>
+                      </div>
+                      <div>
+                        <div class="flex justify-between"><span>Cuộc</span>
+                          <span x-text="dash.data.quota.calls_used + ' / ' + (dash.data.quota.plan_calls_max || '∞')"></span></div>
+                        <div class="bar mt-1" :class="barClass(dash.data.quota.calls_pct)">
+                          <span :style="'width:' + Math.min(100, dash.data.quota.calls_pct) + '%'"></span></div>
+                      </div>
+                      <div>
+                        <div class="flex justify-between"><span>Extension</span>
+                          <span x-text="dash.data.quota.extensions_used + ' / ' + (dash.data.quota.plan_extensions_max || '∞')"></span></div>
+                        <div class="bar mt-1" :class="barClass(dash.data.quota.extensions_pct)">
+                          <span :style="'width:' + Math.min(100, dash.data.quota.extensions_pct) + '%'"></span></div>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                  <div class="bg-white rounded shadow p-4"><div class="text-sm font-medium mb-2">Theo ngày</div>
+                    <div style="position:relative;height:200px"><canvas id="chart-byday"></canvas></div></div>
+                  <div class="bg-white rounded shadow p-4"><div class="text-sm font-medium mb-2">Theo giờ (cao điểm)</div>
+                    <div style="position:relative;height:200px"><canvas id="chart-byhour"></canvas></div></div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                  <div class="bg-white rounded shadow p-4"><div class="text-sm font-medium mb-2">Lý do kết thúc</div>
+                    <div style="position:relative;height:240px"><canvas id="chart-byhangup"></canvas></div></div>
+                  <div class="bg-white rounded shadow p-4">
+                    <div class="text-sm font-medium mb-2">Top ext (số cuộc / phút)</div>
+                    <table class="w-full text-xs">
+                      <thead><tr class="text-slate-500"><th class="text-left">Ext</th><th>Cuộc</th><th>Phút</th></tr></thead>
+                      <tbody>
+                        <template x-for="e in (dash.data.top_exts||[])" :key="e.ext">
+                          <tr class="border-t"><td class="py-1" x-text="e.ext"></td>
+                            <td class="text-center" x-text="e.calls"></td>
+                            <td class="text-center" x-text="e.minutes"></td></tr>
+                        </template>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <template x-if="dash.data.noise">
+                  <div class="bg-amber-50 border border-amber-200 rounded p-3 text-xs mb-4">
+                    <div class="font-medium text-amber-800">Nhiễu quét (superadmin)</div>
+                    <div class="text-amber-700">
+                      <span x-text="dash.data.noise.calls"></span> cuộc, <span x-text="dash.data.noise.answered"></span> trả lời,
+                      <span x-text="dash.data.noise.minutes.toFixed(1)"></span> phút — <span x-text="dash.data.noise.note"></span>
+                    </div>
+                  </div>
+                </template>
+
+                <button @click="exportCDR()" class="ghostbtn">Xuất CDR CSV</button>
+              </div>
+            </template>
+          </section>
+
+          <!-- Tenants -->
+          <section x-show="view === 'tenants'">
+            <div class="flex items-center justify-between mb-4">
+              <h2 class="text-xl font-semibold">Tenants</h2>
+              <button x-show="me.role === 'superadmin'" @click="openTenantForm(null)" class="primary">+ New tenant</button>
+            </div>
+            <div class="bg-white shadow rounded overflow-hidden">
+              <table class="min-w-full text-sm">
+                <thead class="bg-slate-100">
+                  <tr><th class="p-2 text-left">Slug</th><th class="p-2 text-left">Name</th>
+                      <th class="p-2">Status</th><th class="p-2">Ext</th>
+                      <th class="p-2">Hôm nay</th><th class="p-2">Phút</th>
+                      <th class="p-2">Live</th><th class="p-2">Quota phút</th><th></th></tr>
+                </thead>
+                <tbody>
+                  <template x-for="t in tenants" :key="t.id">
+                    <tr class="border-t hover:bg-slate-50">
+                      <td class="p-2 font-mono text-xs" x-text="t.slug"></td>
+                      <td class="p-2" x-text="t.name"></td>
+                      <td class="p-2 text-center">
+                        <span class="pill" :class="statusPill(t.status)" x-text="t.status"></span>
+                      </td>
+                      <td class="p-2 text-center" x-text="t.extensions_count"></td>
+                      <td class="p-2 text-center" x-text="t.calls_today"></td>
+                      <td class="p-2 text-center" x-text="Math.round(t.minutes_used_today*10)/10"></td>
+                      <td class="p-2 text-center" x-text="t.concurrent_now"></td>
+                      <td class="p-2 text-center" x-text="t.plan_minutes_quota || '∞'"></td>
+                      <td class="p-2 text-right space-x-1">
+                        <button class="ghostbtn" @click="openTenant(t)">Mở</button>
+                        <button x-show="me.role === 'superadmin'" class="ghostbtn" @click="openTenantForm(t)">Sửa</button>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Tenant form -->
+            <div x-show="tenantForm" class="fixed inset-0 bg-black/30 grid place-items-center z-50" x-cloak>
+              <div class="bg-white rounded-xl p-6 w-[480px] space-y-3">
+                <h3 class="text-lg font-semibold" x-text="tenantForm?.id ? 'Sửa tenant' : 'Tạo tenant'"></h3>
+                <template x-if="tenantForm">
+                  <div class="space-y-2 text-sm">
+                    <label class="block">Slug <input class="w-full border rounded p-1.5" x-model="tenantForm.slug" :disabled="!!tenantForm.id"></label>
+                    <label class="block">Name <input class="w-full border rounded p-1.5" x-model="tenantForm.name"></label>
+                    <div class="grid grid-cols-2 gap-2">
+                      <label>Quota phút<input type="number" class="w-full border rounded p-1.5" x-model.number="tenantForm.plan_minutes_quota"></label>
+                      <label>Quota cuộc<input type="number" class="w-full border rounded p-1.5" x-model.number="tenantForm.plan_calls_max"></label>
+                      <label>Max ext<input type="number" class="w-full border rounded p-1.5" x-model.number="tenantForm.plan_extensions_max"></label>
+                      <label>Đồng thời<input type="number" class="w-full border rounded p-1.5" x-model.number="tenantForm.concurrent_max"></label>
+                    </div>
+                    <p class="text-xs text-slate-500">0 = không giới hạn</p>
+                  </div>
+                </template>
+                <div class="flex justify-end gap-2 pt-2">
+                  <button @click="tenantForm=null" class="ghostbtn">Huỷ</button>
+                  <button @click="saveTenant()" class="primary">Lưu</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tenant detail -->
+          <section x-show="view === 'tenant-detail'" x-cloak>
+            <template x-if="detail">
+              <div>
+                <div class="flex items-center gap-3 mb-4">
+                  <button @click="view='tenants'" class="ghostbtn">← Tenants</button>
+                  <h2 class="text-xl font-semibold" x-text="detail.name"></h2>
+                  <span class="pill" :class="statusPill(detail.status)" x-text="detail.status"></span>
+                  <span x-show="me.role==='superadmin'" class="ml-auto space-x-2">
+                    <button class="ghostbtn" @click="setTenantStatus('active')">Active</button>
+                    <button class="ghostbtn" @click="setTenantStatus('suspended')">Suspend</button>
+                    <button class="danger" @click="archiveTenant()">Archive</button>
+                  </span>
+                </div>
+                <div class="border-b mb-4 text-sm flex gap-4 flex-wrap">
+                  <template x-for="tab in ['overview','extensions','dids','trunks','dialplan','media','recordings','vpn','live','limits','cdr','webhook']">
+                    <button :class="detail.tab===tab ? 'border-b-2 border-slate-800 text-slate-800 font-medium pb-2' : 'text-slate-500 pb-2'"
+                            @click="detail.tab=tab; tabChanged()" x-text="tab"></button>
+                  </template>
+                </div>
+
+                <!-- OVERVIEW -->
+                <div x-show="detail.tab==='overview'">
+                  <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+                    <div class="kpi"><div class="kpi-label">Ext</div><div class="kpi-value" x-text="detail.extensions_count"></div></div>
+                    <div class="kpi"><div class="kpi-label">Hôm nay</div><div class="kpi-value" x-text="detail.calls_today"></div></div>
+                    <div class="kpi"><div class="kpi-label">Phút</div><div class="kpi-value" x-text="detail.minutes_used_today.toFixed(1)"></div></div>
+                    <div class="kpi"><div class="kpi-label">Đang gọi</div><div class="kpi-value" x-text="detail.concurrent_now"></div></div>
+                  </div>
+                  <template x-if="me.role==='superadmin'">
+                    <div class="bg-white rounded shadow p-4 text-sm">
+                      <div class="font-medium mb-2">Grafana</div>
+                      <a class="text-sky-600 underline" :href="'/pbx-admin/grafana/?var-tenant=' + detail.slug" target="_blank">Mở dashboard</a>
+                    </div>
+                  </template>
+                </div>
+
+                <!-- EXTENSIONS -->
+                <div x-show="detail.tab==='extensions'">
+                  <div class="flex items-center gap-3 mb-3">
+                    <h3 class="text-md font-medium">Extensions</h3>
+                    <button x-show="canWrite()" @click="openExtForm(null)" class="primary">+ New</button>
+                  </div>
+                  <table class="bg-white shadow rounded w-full text-sm">
+                    <thead class="bg-slate-100"><tr><th class="p-2 text-left">Ext</th>
+                      <th class="p-2 text-left">Domain</th><th class="p-2 text-left">Caller-ID</th>
+                      <th class="p-2">DND</th><th class="p-2">CFwd</th>
+                      <th class="p-2">Outbound DID</th><th class="p-2">Enabled</th><th></th></tr></thead>
+                    <tbody>
+                      <template x-for="e in extensions" :key="e.id">
+                        <tr class="border-t">
+                          <td class="p-2 font-mono" x-text="e.ext"></td>
+                          <td class="p-2" x-text="e.domain"></td>
+                          <td class="p-2" x-text="e.caller_id_name || '—'"></td>
+                          <td class="p-2 text-center" x-text="e.dnd?'🔕':''"></td>
+                          <td class="p-2 text-xs" x-text="e.cfwd_mode==='none'?'':(e.cfwd_mode+'→'+(e.cfwd_number||''))"></td>
+                          <td class="p-2 text-xs" x-text="(dids.find(d=>d.id===e.outbound_did_id)||{}).number || ''"></td>
+                          <td class="p-2 text-center" x-text="e.enabled?'✓':'✗'"></td>
+                          <td class="p-2 text-right space-x-1">
+                            <button x-show="canWrite()" class="ghostbtn" @click="openExtForm(e)">Sửa</button>
+                            <button x-show="canWrite()" class="ghostbtn" @click="resetExtPassword(e)">Pwd</button>
+                            <button x-show="canWrite()" class="ghostbtn text-red-600" @click="deleteExtension(e)">Xoá</button>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <p class="text-xs text-slate-500 mt-2">Sau khi tạo/sửa, chạy
+                    <code class="bg-slate-100 px-1 rounded">docker restart custompbx-host</code> để FS nạp cache mới.</p>
+
+                  <div x-show="extForm" class="fixed inset-0 bg-black/30 grid place-items-center z-50" x-cloak>
+                    <div class="bg-white rounded-xl p-6 w-[500px] space-y-3" x-cloak>
+                      <h3 class="text-lg font-semibold" x-text="extForm?.id ? 'Sửa extension' : 'Tạo extension'"></h3>
+                      <template x-if="extForm">
+                        <div class="space-y-2 text-sm">
+                          <label>Ext <input class="w-full border rounded p-1.5" x-model="extForm.ext" :disabled="!!extForm.id"></label>
+                          <label>Domain
+                            <select class="w-full border rounded p-1.5" x-model="extForm.domain_name" :disabled="!!extForm.id">
+                              <template x-for="d in detail.domains || []"><option x-text="d"></option></template>
+                            </select>
+                          </label>
+                          <label>Tên hiển thị (Caller-ID name)<input class="w-full border rounded p-1.5" x-model="extForm.caller_id_name"></label>
+                          <label>Mô tả<input class="w-full border rounded p-1.5" x-model="extForm.description"></label>
+                          <label>Outbound DID (CLI gọi ra)
+                            <select class="w-full border rounded p-1.5" x-model.number="extForm.outbound_did_id">
+                              <option :value="null">—</option>
+                              <template x-for="d in dids" :key="d.id">
+                                <option :value="d.id" x-text="d.number + (d.description ? ' · ' + d.description : '')"></option>
+                              </template>
+                            </select>
+                          </label>
+                          <label class="flex items-center gap-2"><input type="checkbox" x-model="extForm.enabled">Enabled</label>
+                        </div>
+                      </template>
+                      <div class="flex justify-end gap-2 pt-2">
+                        <button @click="extForm=null" class="ghostbtn">Huỷ</button>
+                        <button @click="saveExt()" class="primary">Lưu</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- DIDS -->
+                <div x-show="detail.tab==='dids'">
+                  <div class="flex items-center gap-3 mb-3">
+                    <h3 class="text-md font-medium">DIDs (số điện thoại)</h3>
+                    <button x-show="me.role==='superadmin'" @click="openDIDForm()" class="primary">+ Add DID</button>
+                  </div>
+                  <table class="bg-white shadow rounded w-full text-sm">
+                    <thead class="bg-slate-100"><tr><th class="p-2 text-left">Number</th>
+                      <th class="p-2">Direction</th><th class="p-2 text-left">Description</th>
+                      <th class="p-2">Enabled</th><th></th></tr></thead>
+                    <tbody>
+                      <template x-for="d in dids" :key="d.id">
+                        <tr class="border-t">
+                          <td class="p-2 font-mono" x-text="d.number"></td>
+                          <td class="p-2 text-center" x-text="d.direction"></td>
+                          <td class="p-2" x-text="d.description || ''"></td>
+                          <td class="p-2 text-center" x-text="d.enabled?'✓':'✗'"></td>
+                          <td class="p-2 text-right">
+                            <button x-show="canWrite()" class="ghostbtn" @click="assignDID(d)">Gán ext inbound</button>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+
+                <!-- TRUNKS -->
+                <div x-show="detail.tab==='trunks'">
+                  <div class="flex items-center gap-3 mb-3">
+                    <h3 class="text-md font-medium">Trunks (gateway SIP ra PSTN)</h3>
+                    <button x-show="canWrite()" @click="openTrunkForm(null)" class="primary">+ New trunk</button>
+                    <button @click="loadTrunkStatus()" class="ghostbtn ml-auto">↻ Refresh status</button>
+                    <span class="text-xs text-slate-500" x-text="trunkStatusAt ? 'cập nhật ' + trunkStatusAt.toLocaleTimeString('vi-VN') : ''"></span>
+                  </div>
+                  <table class="bg-white shadow rounded w-full text-sm">
+                    <thead class="bg-slate-100"><tr>
+                      <th class="p-2 text-left">Name</th><th class="p-2 text-left">Gateway</th>
+                      <th class="p-2 text-left">Host:Port</th><th class="p-2">Transport</th>
+                      <th class="p-2">Auth</th><th class="p-2">Enabled</th>
+                      <th class="p-2">Status (FS)</th><th></th></tr></thead>
+                    <tbody>
+                      <template x-for="t in trunks" :key="t.id">
+                        <tr class="border-t">
+                          <td class="p-2" x-text="t.name"></td>
+                          <td class="p-2 font-mono text-xs" x-text="t.gateway_name"></td>
+                          <td class="p-2 font-mono text-xs" x-text="t.host + ':' + t.port"></td>
+                          <td class="p-2 text-center" x-text="t.transport"></td>
+                          <td class="p-2 text-center" x-text="t.auth_mode"></td>
+                          <td class="p-2 text-center" x-text="t.enabled?'✓':'✗'"></td>
+                          <td class="p-2 text-center">
+                            <span class="pill" :class="badgeClass(trunkStatusOf(t.gateway_name))"
+                                  :title="trunkTooltip(trunkStatusOf(t.gateway_name))"
+                                  x-text="trunkBadgeLabel(trunkStatusOf(t.gateway_name))"></span>
+                          </td>
+                          <td class="p-2 text-right space-x-1">
+                            <button x-show="canWrite()" class="ghostbtn" @click="openTrunkForm(t)">Sửa</button>
+                            <button x-show="canWrite()" class="ghostbtn text-red-600" @click="deleteTrunk(t)">Xoá</button>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <template x-if="me.role==='superadmin' && trunkStatus.length">
+                    <div class="mt-4">
+                      <h4 class="text-xs font-medium text-slate-500 mb-1">Shared gateways (superadmin view)</h4>
+                      <table class="bg-white shadow rounded w-full text-xs">
+                        <thead class="bg-slate-50"><tr><th class="p-2 text-left">Gateway</th>
+                          <th class="p-2 text-left">Data</th><th class="p-2">State</th></tr></thead>
+                        <tbody>
+                          <template x-for="g in trunkStatus.filter(s => !trunks.find(t => t.gateway_name === s.gateway))">
+                            <tr class="border-t"><td class="p-2 font-mono" x-text="g.gateway"></td>
+                              <td class="p-2 font-mono" x-text="'state=' + g.state + ' / status=' + g.status"></td>
+                              <td class="p-2 text-center">
+                                <span class="pill" :class="badgeClass(g)" :title="trunkTooltip(g)"
+                                      x-text="trunkBadgeLabel(g)"></span>
+                              </td></tr>
+                          </template>
+                        </tbody>
+                      </table>
+                    </div>
+                  </template>
+                  <p class="text-xs text-slate-500 mt-2">Sau khi tạo/sửa, chạy
+                    <code class="bg-slate-100 px-1 rounded">fs_cli -x 'sofia profile external rescan'</code>
+                    hoặc restart custompbx-host để FS nạp gateway mới.</p>
+
+                  <div x-show="trunkForm" class="fixed inset-0 bg-black/30 grid place-items-center z-50" x-cloak>
+                    <div class="bg-white rounded-xl p-6 w-[520px] space-y-2 text-sm">
+                      <h3 class="text-lg font-semibold" x-text="trunkForm?.id ? 'Sửa trunk' : 'Tạo trunk'"></h3>
+                      <template x-if="trunkForm">
+                        <div class="space-y-2">
+                          <label>Tên <input class="w-full border rounded p-1.5" x-model="trunkForm.name" :disabled="!!trunkForm.id"></label>
+                          <div class="grid grid-cols-3 gap-2">
+                            <label class="col-span-2">Host<input class="w-full border rounded p-1.5" x-model="trunkForm.host" placeholder="203.0.113.5 hoặc trunk.carrier.vn"></label>
+                            <label>Port<input type="number" class="w-full border rounded p-1.5" x-model.number="trunkForm.port"></label>
+                          </div>
+                          <div class="grid grid-cols-2 gap-2">
+                            <label>Transport<select class="w-full border rounded p-1.5" x-model="trunkForm.transport"><option>udp</option><option>tcp</option><option>tls</option></select></label>
+                            <label>Auth mode<select class="w-full border rounded p-1.5" x-model="trunkForm.auth_mode"><option>register</option><option>ip</option></select></label>
+                          </div>
+                          <label>Auth user<input class="w-full border rounded p-1.5" x-model="trunkForm.auth_user"></label>
+                          <label>Auth pass<input type="password" class="w-full border rounded p-1.5" x-model="trunkForm.auth_pass" placeholder="để trống nếu không đổi"></label>
+                          <label>Caller-ID<input class="w-full border rounded p-1.5" x-model="trunkForm.caller_id"></label>
+                          <label class="flex items-center gap-2"><input type="checkbox" x-model="trunkForm.enabled">Enabled</label>
+                          <label>Ghi chú<input class="w-full border rounded p-1.5" x-model="trunkForm.notes"></label>
+                        </div>
+                      </template>
+                      <div class="flex justify-end gap-2 pt-2">
+                        <button @click="trunkForm=null" class="ghostbtn">Huỷ</button>
+                        <button @click="saveTrunk()" class="primary">Lưu</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- DIALPLAN templates -->
+                <div x-show="detail.tab==='dialplan'">
+                  <div class="flex items-center gap-3 mb-3">
+                    <h3 class="text-md font-medium">Dialplan mẫu</h3>
+                    <select x-model="newTplKind" class="border rounded p-1 text-sm">
+                      <option value="did_forward">DID forward</option>
+                      <option value="ring_group">Ring group</option>
+                      <option value="business_hours">Business hours</option>
+                      <option value="timed_ring">Đổ chuông theo khung giờ</option>
+                      <option value="ivr">IVR</option>
+                    </select>
+                    <button x-show="canWrite()" @click="openTplForm(null, newTplKind)" class="primary">+ New</button>
+                  </div>
+                  <table class="bg-white shadow rounded w-full text-sm">
+                    <thead class="bg-slate-100"><tr>
+                      <th class="p-2 text-left">Kind</th><th class="p-2 text-left">Name</th>
+                      <th class="p-2">Enabled</th><th class="p-2 text-left">Dialplan row</th><th></th></tr></thead>
+                    <tbody>
+                      <template x-for="t in tpls" :key="t.id">
+                        <tr class="border-t">
+                          <td class="p-2 text-xs" x-text="t.kind"></td>
+                          <td class="p-2" x-text="t.name"></td>
+                          <td class="p-2 text-center" x-text="t.enabled?'✓':'✗'"></td>
+                          <td class="p-2 font-mono text-xs" x-text="t.dialplan_ext_id||'—'"></td>
+                          <td class="p-2 text-right space-x-1">
+                            <button class="ghostbtn" @click="previewTpl(t)">Preview</button>
+                            <button x-show="canWrite()" class="ghostbtn" @click="openTplForm(t, t.kind)">Sửa</button>
+                            <button x-show="canWrite()" class="ghostbtn text-red-600" @click="deleteTpl(t)">Xoá</button>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+
+                  <div x-show="tplForm" class="fixed inset-0 bg-black/30 grid place-items-center z-50" x-cloak>
+                    <div class="bg-white rounded-xl p-6 w-[560px] space-y-2 text-sm max-h-[85vh] overflow-y-auto">
+                      <h3 class="text-lg font-semibold" x-text="(tplForm?.id ? 'Sửa' : 'Tạo') + ' ' + (tplForm?.kind||'')"></h3>
+                      <template x-if="tplForm">
+                        <div class="space-y-2">
+                          <label>Tên<input class="w-full border rounded p-1.5" x-model="tplForm.name"></label>
+                          <label class="flex items-center gap-2"><input type="checkbox" x-model="tplForm.enabled">Enabled</label>
+
+                          <template x-if="tplForm.kind==='did_forward'">
+                            <div class="space-y-2">
+                              <label>DID<select class="w-full border rounded p-1.5" x-model="tplForm.config.did">
+                                <template x-for="d in dids" :key="d.id">
+                                  <option :value="d.number" x-text="d.number"></option>
+                                </template>
+                              </select></label>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Target kind<select class="w-full border rounded p-1.5" x-model="tplForm.config.target.kind">
+                                  <option>ext</option><option>number</option><option>voicemail</option><option>hangup</option>
+                                </select></label>
+                                <label>Target value<input class="w-full border rounded p-1.5" x-model="tplForm.config.target.val"></label>
+                              </div>
+                            </div>
+                          </template>
+
+                          <template x-if="tplForm.kind==='ring_group'">
+                            <div class="space-y-2">
+                              <label>Trigger (số nội bộ gọi để vào nhóm)<input class="w-full border rounded p-1.5" x-model="tplForm.config.trigger" placeholder="vd sales_queue"></label>
+                              <label>Danh sách ext (cách nhau dấu phẩy)<input class="w-full border rounded p-1.5" :value="(tplForm.config.exts||[]).join(',')" @input="tplForm.config.exts=$event.target.value.split(',').map(s=>s.trim()).filter(Boolean)"></label>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Strategy<select class="w-full border rounded p-1.5" x-model="tplForm.config.strategy">
+                                  <option>simultaneous</option><option>sequential</option></select></label>
+                                <label>Ring seconds<input type="number" class="w-full border rounded p-1.5" x-model.number="tplForm.config.ring_seconds"></label>
+                              </div>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Fallback kind<select class="w-full border rounded p-1.5" x-model="tplForm.config.fallback.kind">
+                                  <option value="">—</option><option>ext</option><option>voicemail</option><option>hangup</option>
+                                </select></label>
+                                <label>Fallback value<input class="w-full border rounded p-1.5" x-model="tplForm.config.fallback.val"></label>
+                              </div>
+                            </div>
+                          </template>
+
+                          <template x-if="tplForm.kind==='business_hours'">
+                            <div class="space-y-2">
+                              <label>Trigger<input class="w-full border rounded p-1.5" x-model="tplForm.config.trigger" placeholder="vd bh_main"></label>
+                              <label>Timezone<input class="w-full border rounded p-1.5" x-model="tplForm.config.timezone" placeholder="Asia/Ho_Chi_Minh"></label>
+                              <label>Giờ mở cửa JSON<textarea class="w-full border rounded p-1.5 font-mono text-xs" rows=3
+                                    :value="JSON.stringify(tplForm.config.open_hours||[])"
+                                    @input="try { tplForm.config.open_hours = JSON.parse($event.target.value); } catch(e){}"></textarea>
+                              <p class="text-xs text-slate-500">Vd: [{"day":1,"from":"09:00","to":"17:00"},{"day":2,"from":"09:00","to":"17:00"}]</p></label>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Open target kind<select class="w-full border rounded p-1.5" x-model="tplForm.config.open_target.kind"><option>ext</option><option>number</option></select></label>
+                                <label>Open target val<input class="w-full border rounded p-1.5" x-model="tplForm.config.open_target.val"></label>
+                              </div>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Closed target kind<select class="w-full border rounded p-1.5" x-model="tplForm.config.closed_target.kind"><option>ext</option><option>number</option></select></label>
+                                <label>Closed target val<input class="w-full border rounded p-1.5" x-model="tplForm.config.closed_target.val"></label>
+                              </div>
+                            </div>
+                          </template>
+
+                          <template x-if="tplForm.kind==='timed_ring'">
+                            <div class="space-y-3">
+                              <label>Trigger (mã để gán DID vào, vd vcc_main)<input class="w-full border rounded p-1.5" x-model="tplForm.config.trigger" placeholder="vcc_main"></label>
+                              <label>Múi giờ<input class="w-full border rounded p-1.5" x-model="tplForm.config.timezone" placeholder="Asia/Ho_Chi_Minh"></label>
+                              <p class="text-xs text-slate-500">Hệ thống dùng <b>khung đầu tiên</b> khớp với ngày và giờ hiện tại. Để trống giờ = cả ngày, nên đặt khung đó ở cuối làm khung mặc định. Giờ kết thúc nhỏ hơn giờ bắt đầu = qua đêm (vd 22:00 → 06:00). Trong mỗi khung, các nhóm đổ chuông lần lượt: ext trong cùng nhóm đổ cùng lúc, hết số giây mà chưa ai nghe thì sang nhóm kế.</p>
+                              <template x-for="(f, fi) in tplForm.config.frames" :key="fi">
+                                <div class="border rounded p-2 space-y-2 bg-slate-50">
+                                  <div class="flex items-center gap-2">
+                                    <b x-text="'Khung ' + (fi+1)"></b>
+                                    <input class="border rounded p-1 flex-1" placeholder="Tên khung (tuỳ chọn)" x-model="f.name">
+                                    <button type="button" class="ghostbtn text-red-600" @click="tplForm.config.frames.splice(fi,1)">Xoá khung</button>
+                                  </div>
+                                  <div class="grid grid-cols-2 gap-2">
+                                    <label>Từ giờ<input type="time" class="w-full border rounded p-1.5" x-model="f.from"></label>
+                                    <label>Đến giờ<input type="time" class="w-full border rounded p-1.5" x-model="f.to"></label>
+                                  </div>
+                                  <div class="flex flex-wrap gap-3">
+                                    <template x-for="d in [1,2,3,4,5,6,7]" :key="d">
+                                      <label class="flex items-center gap-1"><input type="checkbox" :checked="(f.days||[]).includes(d)" @change="tplToggleDay(f, d)"><span x-text="d===7 ? 'CN' : 'T' + (d+1)"></span></label>
+                                    </template>
+                                  </div>
+                                  <template x-for="(st, si) in f.stages" :key="si">
+                                    <div class="flex items-end gap-2">
+                                      <label class="flex-1"><span x-text="'Nhóm ' + (si+1) + ' (ext cách nhau dấu phẩy)'"></span>
+                                        <input class="w-full border rounded p-1.5" :value="(st.exts||[]).join(',')" @input="st.exts = $event.target.value.split(',').map(x=>x.trim()).filter(Boolean)" placeholder="1201,1202"></label>
+                                      <label class="w-24">Giây<input type="number" min="5" max="120" class="w-full border rounded p-1.5" x-model.number="st.seconds"></label>
+                                      <button type="button" class="ghostbtn text-red-600" @click="f.stages.splice(si,1)">✕</button>
+                                    </div>
+                                  </template>
+                                  <button type="button" class="ghostbtn" @click="f.stages.push({exts:[], seconds:20})">+ Thêm nhóm</button>
+                                </div>
+                              </template>
+                              <button type="button" class="ghostbtn" @click="tplForm.config.frames.push({name:'', days:[1,2,3,4,5,6,7], from:'', to:'', stages:[{exts:[], seconds:20}]})">+ Thêm khung giờ</button>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Không ai nghe thì<select class="w-full border rounded p-1.5" x-model="tplForm.config.fallback.kind">
+                                  <option value="">Kết thúc cuộc gọi</option><option value="voicemail">Hộp thư thoại</option><option value="ext">Chuyển ext</option><option value="hangup">Ngắt máy</option>
+                                </select></label>
+                                <label>Giá trị (ext)<input class="w-full border rounded p-1.5" x-model="tplForm.config.fallback.val" placeholder="1201"></label>
+                              </div>
+                            </div>
+                          </template>
+
+                          <template x-if="tplForm.kind==='ivr'">
+                            <div class="space-y-2">
+                              <label>Trigger<input class="w-full border rounded p-1.5" x-model="tplForm.config.trigger" placeholder="vd ivr_main"></label>
+                              <label>Greeting file (trong /var/lib/freeswitch/recordings/tenant_&lt;id&gt;/)<input class="w-full border rounded p-1.5" x-model="tplForm.config.greeting_file" placeholder="greeting.wav"></label>
+                              <label>Timeout (ms)<input type="number" class="w-full border rounded p-1.5" x-model.number="tplForm.config.timeout_ms"></label>
+                              <label>Phím → ext/số (JSON)<textarea class="w-full border rounded p-1.5 font-mono text-xs" rows=4
+                                    :value="JSON.stringify(tplForm.config.keys||{})"
+                                    @input="try { tplForm.config.keys = JSON.parse($event.target.value); } catch(e){}"></textarea>
+                              <p class="text-xs text-slate-500">Vd: {"1":{"kind":"ext","val":"1001"},"2":{"kind":"ext","val":"1002"}}</p></label>
+                              <div class="grid grid-cols-2 gap-2">
+                                <label>Default kind<select class="w-full border rounded p-1.5" x-model="tplForm.config.default.kind"><option>ext</option><option>number</option></select></label>
+                                <label>Default val<input class="w-full border rounded p-1.5" x-model="tplForm.config.default.val"></label>
+                              </div>
+                            </div>
+                          </template>
+                        </div>
+                      </template>
+                      <div class="flex justify-end gap-2 pt-2">
+                        <button @click="tplForm=null" class="ghostbtn">Huỷ</button>
+                        <button @click="saveTpl()" class="primary">Lưu</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- MEDIA LIBRARY -->
+                <div x-show="detail.tab==='media'">
+                  <div class="flex items-center gap-3 mb-3">
+                    <h3 class="text-md font-medium">Thư viện âm thanh (IVR greetings)</h3>
+                    <template x-if="canWrite()">
+                      <label class="primary cursor-pointer">+ Upload WAV/MP3
+                        <input type="file" class="hidden" accept=".wav,.mp3,audio/wav,audio/mpeg"
+                               @change="uploadMediaFile($event.target.files[0]); $event.target.value=''">
+                      </label>
+                    </template>
+                    <span class="text-xs text-slate-500" x-show="media.quota_bytes > 0"
+                          x-text="'Đã dùng ' + Math.round((media.total_bytes||0)/1024) + ' KB / ' + Math.round(media.quota_bytes/1024/1024) + ' MB'"></span>
+                  </div>
+                  <p class="text-xs text-slate-500 mb-2">Chỉ nhận WAV PCM mono 8/16/48 kHz 16-bit hoặc MP3. Max 5 MB mỗi file.</p>
+                  <table class="bg-white shadow rounded w-full text-sm">
+                    <thead class="bg-slate-100"><tr>
+                      <th class="p-2 text-left">File</th><th class="p-2 text-left">Tên gốc</th>
+                      <th class="p-2">KB</th><th class="p-2">Hz</th><th class="p-2">s</th>
+                      <th class="p-2">Khi</th><th></th></tr></thead>
+                    <tbody>
+                      <template x-for="f in (media.files||[])" :key="f.id">
+                        <tr class="border-t">
+                          <td class="p-2 font-mono text-xs" x-text="f.filename"></td>
+                          <td class="p-2" x-text="f.original_name || '—'"></td>
+                          <td class="p-2 text-center" x-text="Math.round(f.size_bytes/1024)"></td>
+                          <td class="p-2 text-center" x-text="f.sample_rate || '—'"></td>
+                          <td class="p-2 text-center" x-text="f.duration_ms ? (f.duration_ms/1000).toFixed(2) : '—'"></td>
+                          <td class="p-2 text-xs" x-text="new Date(f.created_at).toLocaleString('vi-VN')"></td>
+                          <td class="p-2 text-right whitespace-nowrap">
+                            <audio controls preload="none"
+                                   :src="'api/tenants/' + detail.id + '/media/' + f.id"
+                                   style="height:28px;width:200px;vertical-align:middle"></audio>
+                            <button x-show="canWrite()" class="ghostbtn text-red-600 ml-2" @click="deleteMediaFile(f)">Xoá</button>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <p class="text-xs text-slate-500 mt-2">File lưu trong thư mục FS đọc được trực tiếp:
+                    <code class="bg-slate-100 px-1 rounded">/var/lib/freeswitch/recordings/tenant_&lt;id&gt;/&lt;filename&gt;</code>.
+                    Trong form IVR, nhập tên file (cột trái) vào ô "Greeting file".</p>
+                </div>
+
+                <!-- RECORDINGS -->
+                <div x-show="detail.tab==='recordings'">
+                  <div class="flex items-center gap-3 mb-3 flex-wrap">
+                    <h3 class="text-md font-medium">Ghi âm cuộc gọi</h3>
+                    <span class="text-xs"
+                          :class="rec.enabled ? 'text-green-700' : 'text-red-700'"
+                          x-text="rec.enabled ? 'ĐANG BẬT' : 'ĐANG TẮT (hết quota hoặc superadmin tắt)'"></span>
+                    <span class="text-xs text-slate-500 ml-auto">
+                      <template x-if="rec.quota_bytes > 0">
+                        <span x-text="'Đã dùng ' + humanBytes(rec.used_bytes) + ' / ' + humanBytes(rec.quota_bytes) + ' (' + Math.round((rec.used_bytes||0)*100/rec.quota_bytes) + '%)'"></span>
+                      </template>
+                      <template x-if="rec.quota_bytes === 0">
+                        <span x-text="'Đã dùng ' + humanBytes(rec.used_bytes) + ' • quota: không giới hạn'"></span>
+                      </template>
+                      <span x-text="' • Lưu ' + (rec.retention_days===0 ? 'mãi' : rec.retention_days + ' ngày') + ' • Overflow: ' + rec.overflow"></span>
+                    </span>
+                  </div>
+                  <template x-if="rec.quota_bytes > 0">
+                    <div class="quota-bar mb-3">
+                      <div :class="'quota-fill ' + barClass(Math.round((rec.used_bytes||0)*100/rec.quota_bytes))"
+                           :style="'width:' + Math.min(100, Math.round((rec.used_bytes||0)*100/rec.quota_bytes)) + '%'"></div>
+                    </div>
+                  </template>
+                  <div class="flex gap-2 text-xs mb-3 flex-wrap items-center">
+                    <label>Từ <input type="date" x-model="rec.from" class="border rounded p-1" @change="loadRecordings()"></label>
+                    <label>Đến <input type="date" x-model="rec.to" class="border rounded p-1" @change="loadRecordings()"></label>
+                    <label>Ext <input type="text" x-model="rec.ext" class="border rounded p-1 w-24" @change="loadRecordings()"></label>
+                    <button class="ghostbtn" @click="loadRecordings()">↻</button>
+                    <template x-if="canWrite()">
+                      <button class="ghostbtn" @click="runCleanup(true)">Thử dọn (dry-run)</button>
+                    </template>
+                    <template x-if="me.role==='superadmin'">
+                      <button class="danger" @click="if(confirm('Dọn ghi âm ngay? Hành động này xoá file thật.')) runCleanup(false)">Dọn ngay</button>
+                    </template>
+                    <template x-if="me.role==='superadmin'">
+                      <button class="ghostbtn" @click="openRecordingSettings()">Cấu hình quota/retention</button>
+                    </template>
+                  </div>
+                  <template x-if="rec.lastCleanup">
+                    <pre class="text-xs bg-slate-50 p-2 rounded mb-3 overflow-auto"
+                         x-text="JSON.stringify(rec.lastCleanup, null, 2)"></pre>
+                  </template>
+                  <table class="bg-white shadow rounded w-full text-sm">
+                    <thead class="bg-slate-100"><tr>
+                      <th class="p-2 text-left">Thời gian</th>
+                      <th class="p-2 text-left">Ext</th>
+                      <th class="p-2 text-left">UUID</th>
+                      <th class="p-2 text-left">Từ → Đến</th>
+                      <th class="p-2 text-right">Phút</th>
+                      <th class="p-2 text-right">KB</th>
+                      <th class="p-2"></th>
+                    </tr></thead>
+                    <tbody>
+                      <template x-for="f in (rec.recordings||[])" :key="f.id">
+                        <tr class="border-t">
+                          <td class="p-2 text-xs whitespace-nowrap" x-text="new Date(f.start_stamp || f.recorded_at).toLocaleString('vi-VN')"></td>
+                          <td class="p-2 font-mono text-xs" x-text="f.ext_number || '—'"></td>
+                          <td class="p-2 text-xs" x-text="f.call_uuid ? f.call_uuid.slice(0,8) : '—'"></td>
+                          <td class="p-2 text-xs" x-text="(f.caller_id_number||f.caller_num||'?') + ' → ' + (f.destination_number||f.dest_num||'?')"></td>
+                          <td class="p-2 text-right" x-text="f.duration_s ? (f.duration_s/60).toFixed(1) : '—'"></td>
+                          <td class="p-2 text-right" x-text="Math.round((f.bytes||0)/1024)"></td>
+                          <td class="p-2 text-right whitespace-nowrap">
+                            <audio controls preload="none"
+                                   :src="'api/tenants/' + detail.id + '/recordings/' + f.id"
+                                   style="height:28px;width:220px;vertical-align:middle"></audio>
+                            <a class="ghostbtn ml-1"
+                               :href="'api/tenants/' + detail.id + '/recordings/' + f.id"
+                               download>↓</a>
+                            <button x-show="canWrite()" class="ghostbtn text-red-600 ml-1"
+                                    @click="deleteRecording(f)">Xoá</button>
+                          </td>
+                        </tr>
+                      </template>
+                      <tr x-show="!(rec.recordings||[]).length">
+                        <td colspan="7" class="p-3 text-center text-xs text-slate-500">Không có ghi âm trong khoảng lọc.</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  <p class="text-xs text-slate-500 mt-2">
+                    File lưu tại <code class="bg-slate-100 px-1 rounded">/var/lib/freeswitch/recordings/tenant_&lt;id&gt;/&lt;yyyy-mm-dd&gt;/&lt;uuid&gt;.wav</code>.
+                    Superadmin có thể chạy quét lại ở <em>Dashboard → Recording usage</em>.
+                  </p>
+                </div>
+
+                <!-- RECORDING SETTINGS MODAL (superadmin only) -->
+                <div x-show="recSettings" class="fixed inset-0 bg-black/40 flex items-center justify-center" style="z-index:40" @click.self="recSettings=null">
+                  <template x-if="recSettings">
+                    <form class="bg-white rounded shadow p-4 w-96 space-y-2 text-sm" @submit.prevent="saveRecordingSettings()">
+                      <h3 class="text-md font-medium">Quota / retention ghi âm</h3>
+                      <label class="flex items-center gap-2">
+                        <input type="checkbox" x-model="recSettings.recording_enabled">
+                        Bật ghi âm cho tenant này
+                      </label>
+                      <label>Quota (MB, 0 = ∞)
+                        <input type="number" min="0" class="w-full border rounded p-1" x-model.number="recSettings._quota_mb">
+                      </label>
+                      <label>Retention ghi âm (ngày, 0 = giữ mãi)
+                        <input type="number" min="0" class="w-full border rounded p-1" x-model.number="recSettings.recording_retention_days">
+                      </label>
+                      <label>CDR retention (ngày, 0 = giữ mãi)
+                        <input type="number" min="0" class="w-full border rounded p-1" x-model.number="recSettings.cdr_retention_days">
+                      </label>
+                      <label>Khi vượt quota
+                        <select class="w-full border rounded p-1" x-model="recSettings.recording_overflow">
+                          <option value="stop">stop (tắt ghi âm, cuộc gọi vẫn đi)</option>
+                          <option value="rotate">rotate (xoá file cũ nhất)</option>
+                        </select>
+                      </label>
+                      <div class="flex justify-end gap-2 pt-2">
+                        <button type="button" class="ghostbtn" @click="recSettings=null">Huỷ</button>
+                        <button type="submit" class="primary">Lưu</button>
+                      </div>
+                    </form>
+                  </template>
+                </div>
+
+                <!-- LIMITS -->
+
+
+                <!-- Live calls (phase 2j) -->
+                <div x-show="detail.tab==='live'" x-init="$watch('detail.tab', v => { if (v==='live') startLiveCallsPoll(); else stopLiveCallsPoll(); })" class="space-y-3">
+                  <template x-if="me.role==='superadmin'">
+                    <div class="border rounded p-3 bg-slate-50">
+                      <h3 class="font-semibold mb-2">Chính sách giám sát (superadmin)</h3>
+                      <div class="grid grid-cols-2 gap-2 text-sm">
+                        <label class="flex items-center gap-2">
+                          <input type="checkbox" x-model="detail.monitoring_enabled" @change="saveMonitorSettings()">
+                          Bật tính năng nghe lén / whisper / barge cho tenant
+                        </label>
+                        <label class="flex items-center gap-2">
+                          Số phiên giám sát đồng thời tối đa:
+                          <input type="number" min="0" class="border rounded p-1 w-20" x-model.number="detail.monitor_concurrent_max" @change="saveMonitorSettings()">
+                        </label>
+                      </div>
+                      <p class="text-xs text-slate-500 mt-2">Cần thông báo cho người gọi theo luật trước khi bật. Ghi âm hành động trong Audit log.</p>
+                    </div>
+                  </template>
+
+                  <div class="flex items-center gap-4 text-sm">
+                    <div>Tổng: <strong x-text="live.total"></strong></div>
+                    <div>Đang nói: <strong class="text-green-700" x-text="live.active"></strong></div>
+                    <div>Đổ chuông: <strong class="text-amber-700" x-text="live.ringing"></strong></div>
+                    <div>Concurrent max: <strong x-text="live.concurrent_max"></strong></div>
+                    <button class="ghostbtn" @click="loadLiveCalls()">↻</button>
+                  </div>
+
+                  <table class="w-full text-sm">
+                    <thead><tr class="bg-slate-100">
+                      <th class="p-1 text-left">UUID</th>
+                      <th class="p-1 text-left">Hướng</th>
+                      <th class="p-1 text-left">From</th>
+                      <th class="p-1 text-left">Dest</th>
+                      <th class="p-1 text-left">Thời lượng</th>
+                      <th class="p-1 text-left">Ghi âm</th>
+                      <th class="p-1 text-right">Hành động</th>
+                    </tr></thead>
+                    <tbody>
+                      <template x-for="c in (live.calls||[])" :key="c.uuid">
+                        <tr class="border-t">
+                          <td class="p-1 font-mono text-xs" x-text="c.uuid.slice(0,8)"></td>
+                          <td class="p-1" x-text="c.direction"></td>
+                          <td class="p-1" x-text="(c.cid_name||'')+' '+c.cid_number"></td>
+                          <td class="p-1" x-text="c.destination"></td>
+                          <td class="p-1" x-text="c.duration_s + 's'"></td>
+                          <td class="p-1" x-text="c.recording?'●':''"></td>
+                          <td class="p-1 text-right whitespace-nowrap">
+                            <button class="ghostbtn" @click="openMonitor(c,'listen')" :disabled="!detail.monitoring_enabled">👂 Nghe</button>
+                            <button class="ghostbtn" @click="openMonitor(c,'whisper')" :disabled="!detail.monitoring_enabled">🗣 Whisper</button>
+                            <button class="ghostbtn" @click="openMonitor(c,'barge')" :disabled="!detail.monitoring_enabled">⚡ Barge</button>
+                            <button class="ghostbtn text-red-600" @click="hangupCall(c)" x-show="me.role==='superadmin'||me.role==='tenant_admin'">🔚 Hangup</button>
+                          </td>
+                        </tr>
+                      </template>
+                      <tr x-show="!(live.calls||[]).length"><td class="p-2 text-slate-500" colspan="7">Không có cuộc gọi đang diễn ra.</td></tr>
+                    </tbody>
+                  </table>
+
+                  <!-- monitor action modal -->
+                  <div x-show="mon.show" x-cloak class="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
+                    <div class="bg-white rounded p-4 w-96 shadow-lg space-y-3">
+                      <h3 class="font-semibold">Giám sát cuộc gọi</h3>
+                      <p class="text-xs text-slate-600">Chế độ: <strong x-text="mon.mode"></strong> — máy giám sát sẽ đổ chuông. DTMF 1/2/3 chuyển chế độ.</p>
+                      <label class="block text-sm">Ext của tôi (máy sẽ đổ chuông): <input class="w-full border rounded p-1" x-model="mon.supervisor_ext" placeholder="vd 9099"></label>
+                      <div class="flex gap-2 justify-end">
+                        <button class="ghostbtn" @click="mon.show=false">Huỷ</button>
+                        <button class="ghostbtn bg-blue-600 text-white" @click="submitMonitor()">Gọi tới máy tôi</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <!-- end Live calls panel -->
+
+                <!-- VPN peers (phase 2i) -->
+                <div x-show="detail.tab==='vpn'" x-init="$watch('detail.tab', v => { if (v==='vpn') loadVPN(); })" class="space-y-3">
+                  <template x-if="me.role==='superadmin'">
+                    <div class="border rounded p-3 bg-slate-50">
+                      <h3 class="font-semibold mb-2">Chính sách (superadmin)</h3>
+                      <div class="grid grid-cols-2 gap-2 text-sm">
+                        <label class="flex items-center gap-2">
+                          <input type="checkbox" x-model="detail.require_tls" @change="saveVPNSettings()">
+                          Bắt buộc SIP TLS cho tenant này
+                        </label>
+                        <label class="flex items-center gap-2">
+                          Số thiết bị VPN tối đa:
+                          <input type="number" min="0" class="border rounded p-1 w-20" x-model.number="detail.vpn_peers_max" @change="saveVPNSettings()">
+                          <span class="text-slate-500">(0 = tắt VPN cho tenant)</span>
+                        </label>
+                      </div>
+                    </div>
+                  </template>
+
+                  <div class="flex items-center gap-2">
+                    <button class="ghostbtn" @click="openVPNCode()" :disabled="!(detail.vpn_peers_max>0)">+ Tạo code enroll</button>
+                    <button class="ghostbtn" @click="openVPNGenerate()" :disabled="!(detail.vpn_peers_max>0)" x-show="me.role==='superadmin' || me.role==='tenant_admin'">+ Tạo .conf (fallback)</button>
+                    <span class="text-sm text-slate-500">
+                      Hoạt động:
+                      <strong x-text="(vpn.peers||[]).filter(p=>!p.revoked_at).length"></strong>
+                      / <strong x-text="detail.vpn_peers_max"></strong>
+                    </span>
+                  </div>
+
+                  <table class="w-full text-sm">
+                    <thead><tr class="bg-slate-100">
+                      <th class="p-1 text-left">Thiết bị</th>
+                      <th class="p-1 text-left">Ext</th>
+                      <th class="p-1 text-left">IP VPN</th>
+                      <th class="p-1 text-left">Public key</th>
+                      <th class="p-1 text-left">Handshake</th>
+                      <th class="p-1 text-left">Trạng thái</th>
+                      <th class="p-1"></th>
+                    </tr></thead>
+                    <tbody>
+                      <template x-for="p in (vpn.peers||[])" :key="p.id">
+                        <tr class="border-t">
+                          <td class="p-1" x-text="p.device_name"></td>
+                          <td class="p-1" x-text="p.ext_number||''"></td>
+                          <td class="p-1 font-mono text-xs" x-text="p.allowed_ip"></td>
+                          <td class="p-1 font-mono text-xs" x-text="p.public_key.slice(0,10)+'…'"></td>
+                          <td class="p-1 text-xs" x-text="p.last_handshake ? new Date(p.last_handshake).toLocaleString('vi-VN') : '—'"></td>
+                          <td class="p-1 text-xs">
+                            <span x-show="p.revoked_at" class="text-red-600">THU HỒI</span>
+                            <span x-show="!p.revoked_at && p.online" class="text-green-700">● ONLINE</span>
+                            <span x-show="!p.revoked_at && !p.online" class="text-slate-500">— offline</span>
+                          </td>
+                          <td class="p-1 text-right">
+                            <button class="ghostbtn" x-show="!p.revoked_at" @click="revokePeer(p)">Thu hồi</button>
+                          </td>
+                        </tr>
+                      </template>
+                      <tr x-show="!(vpn.peers||[]).length"><td class="p-2 text-slate-500" colspan="7">Chưa có peer.</td></tr>
+                    </tbody>
+                  </table>
+
+                  <!-- enroll code modal -->
+                  <div x-show="vpn.showCode" x-cloak class="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
+                    <div class="bg-white rounded p-4 w-96 shadow-lg space-y-3">
+                      <h3 class="font-semibold">Code enroll miPhone</h3>
+                      <template x-if="!vpn.codeResult">
+                        <form @submit.prevent="submitVPNCode()" class="space-y-2">
+                          <label class="block text-sm">Ext (tuỳ chọn): <input class="w-full border rounded p-1" x-model="vpn.codeForm.ext_number" placeholder="ví dụ 1099"></label>
+                          <label class="block text-sm">Nhãn thiết bị: <input class="w-full border rounded p-1" x-model="vpn.codeForm.device_name" placeholder="iPhone-Trung"></label>
+                          <div class="flex gap-2 justify-end">
+                            <button type="button" class="ghostbtn" @click="vpn.showCode=false">Huỷ</button>
+                            <button type="submit" class="ghostbtn bg-blue-600 text-white">Tạo</button>
+                          </div>
+                        </form>
+                      </template>
+                      <template x-if="vpn.codeResult">
+                        <div class="space-y-2 text-sm">
+                          <p class="text-slate-700">Code dùng 1 lần, hết hạn <span x-text="new Date(vpn.codeResult.expires_at).toLocaleTimeString('vi-VN')"></span>:</p>
+                          <div class="font-mono text-2xl text-center bg-slate-100 py-3 rounded" x-text="vpn.codeResult.code"></div>
+                          <img class="mx-auto border" :src="qrCodeURL(vpn.codeResult.qr_payload)" width="220" height="220">
+                          <p class="text-xs text-slate-500">Quét bằng app miPhone. Code sẽ không hiện lại sau khi đóng.</p>
+                          <div class="text-right"><button class="ghostbtn" @click="vpn.showCode=false; vpn.codeResult=null; loadVPN()">Đóng</button></div>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+
+                  <!-- generated .conf modal -->
+                  <div x-show="vpn.showGen" x-cloak class="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
+                    <div class="bg-white rounded p-4 w-[32rem] shadow-lg space-y-3">
+                      <h3 class="font-semibold">Tạo .conf WireGuard (server-side)</h3>
+                      <template x-if="!vpn.genResult">
+                        <form @submit.prevent="submitVPNGen()" class="space-y-2">
+                          <label class="block text-sm">Ext (tuỳ chọn): <input class="w-full border rounded p-1" x-model="vpn.genForm.ext_number"></label>
+                          <label class="block text-sm">Nhãn thiết bị: <input class="w-full border rounded p-1" x-model="vpn.genForm.device_name" placeholder="router-vp-cn"></label>
+                          <div class="flex gap-2 justify-end">
+                            <button type="button" class="ghostbtn" @click="vpn.showGen=false">Huỷ</button>
+                            <button type="submit" class="ghostbtn bg-blue-600 text-white">Sinh</button>
+                          </div>
+                        </form>
+                      </template>
+                      <template x-if="vpn.genResult">
+                        <div class="space-y-2 text-sm">
+                          <p class="text-red-700"><strong>Chỉ hiện 1 lần.</strong> Server không lưu private key.</p>
+                          <pre class="bg-slate-100 p-2 text-xs overflow-auto max-h-64" x-text="vpn.genResult.wg_conf"></pre>
+                          <div class="flex gap-2">
+                            <a class="ghostbtn" :href="confBlobURL(vpn.genResult.wg_conf)" :download="(vpn.genResult.device_name||'peer')+'.conf'">Tải .conf</a>
+                            <button class="ghostbtn" @click="copyText(vpn.genResult.wg_conf)">Copy</button>
+                          </div>
+                          <div class="text-right"><button class="ghostbtn" @click="vpn.showGen=false; vpn.genResult=null; loadVPN()">Đóng</button></div>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+                <!-- end VPN section -->
+
+                <div x-show="detail.tab==='limits'">
+                  <h3 class="text-md font-medium mb-3">Giới hạn &amp; chính sách outbound</h3>
+                  <template x-if="limits">
+                    <div class="bg-white rounded shadow p-4 space-y-3 text-sm max-w-2xl">
+                      <div class="grid grid-cols-2 gap-3">
+                        <label>Trunks max (0=∞)<input type="number" :disabled="me.role!=='superadmin'" class="w-full border rounded p-1.5" x-model.number="limits.trunks_max"></label>
+                        <label>IVR / dialplan templates max<input type="number" :disabled="me.role!=='superadmin'" class="w-full border rounded p-1.5" x-model.number="limits.ivr_max"></label>
+                      </div>
+                      <label>Outbound policy<select :disabled="me.role!=='superadmin'" class="w-full border rounded p-1.5" x-model="limits.outbound_policy">
+                        <option value="open">open (không chặn gì)</option>
+                        <option value="vn-only">vn-only</option>
+                        <option value="vn+intl">vn+intl</option>
+                        <option value="custom">custom (danh sách allow)</option>
+                      </select></label>
+                      <label>Outbound allow (regex, mỗi dòng)<textarea :disabled="me.role!=='superadmin'" class="w-full border rounded p-1.5 font-mono text-xs" rows=3
+                             :value="(limits.outbound_allow||[]).join('\n')"
+                             @input="limits.outbound_allow=$event.target.value.split('\n').map(s=>s.trim()).filter(Boolean)"></textarea>
+                      <label>Outbound deny (regex)<textarea :disabled="me.role!=='superadmin'" class="w-full border rounded p-1.5 font-mono text-xs" rows=3
+                             :value="(limits.outbound_deny||[]).join('\n')"
+                             @input="limits.outbound_deny=$event.target.value.split('\n').map(s=>s.trim()).filter(Boolean)"></textarea>
+                      <label class="flex items-center gap-2">
+                        <input type="checkbox" :disabled="me.role!=='superadmin'" x-model="limits.allow_custom_trunk">
+                        Cho phép tenant tự thêm trunk
+                      </label>
+                      <label>Shared gateways (tên gateway của Tekomi mà tenant được dùng)<input :disabled="me.role!=='superadmin'" class="w-full border rounded p-1.5"
+                             :value="(limits.allowed_shared_gateways||[]).join(',')"
+                             @input="limits.allowed_shared_gateways=$event.target.value.split(',').map(s=>s.trim()).filter(Boolean)"></label>
+                      <div class="flex gap-2 pt-2">
+                        <button x-show="me.role==='superadmin'" @click="saveLimits()" class="primary">Lưu</button>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+
+                <!-- CDR -->
+                <div x-show="detail.tab==='cdr'">
+                  <div class="flex gap-2 items-center mb-2">
+                    <h3 class="text-md font-medium">Nhật ký cuộc gọi</h3>
+                    <button @click="exportCDR()" class="ghostbtn ml-auto">Xuất CSV</button>
+                  </div>
+                  <div class="bg-white shadow rounded overflow-hidden"><table class="cdr w-full">
+                    <thead class="bg-slate-100"><tr><th class="text-left">Khi</th><th class="text-left">Từ</th>
+                      <th class="text-left">Đến</th><th>Hướng</th><th>Thời lượng</th><th class="text-left">Kết thúc</th></tr></thead>
+                    <tbody>
+                      <template x-for="c in cdr" :key="c.uuid">
+                        <tr><td x-text="fmtTime(c.start)"></td>
+                          <td class="font-mono" x-text="c.caller_num||''"></td>
+                          <td class="font-mono" x-text="c.destination||''"></td>
+                          <td class="text-center" x-text="c.direction"></td>
+                          <td class="text-center" x-text="fmtDur(c.billsec)"></td>
+                          <td x-text="c.hangup"></td></tr>
+                      </template>
+                    </tbody>
+                  </table></div>
+                </div>
+
+                <!-- WEBHOOK -->
+                <div x-show="detail.tab==='webhook'" class="space-y-4">
+                  <div class="bg-white rounded shadow p-4 space-y-2 text-sm">
+                    <h3 class="font-medium mb-1">Webhook</h3>
+                    <label>URL<input class="w-full border rounded p-1.5" x-model="webhook.webhook_url"></label>
+                    <label>Secret<input class="w-full border rounded p-1.5" x-model="webhook.webhook_secret"></label>
+                    <label>Events
+                      <input class="w-full border rounded p-1.5"
+                             :value="(webhook.webhook_events||[]).join(',')"
+                             @input="webhook.webhook_events = $event.target.value.split(',').map(s=>s.trim()).filter(Boolean)">
+                    </label>
+                    <div class="flex gap-2">
+                      <button @click="saveWebhook()" class="primary">Lưu</button>
+                      <button @click="testWebhook()" class="ghostbtn">Test</button>
+                    </div>
+                  </div>
+                  <div class="bg-white rounded shadow p-4 text-sm">
+                    <h3 class="font-medium mb-2">Delivery log</h3>
+                    <table class="w-full text-xs"><thead class="text-slate-500">
+                      <tr><th class="text-left p-1">Khi</th><th class="text-left">Event</th>
+                      <th>Attempt</th><th>Status</th><th class="text-left">Lỗi</th></tr></thead><tbody>
+                      <template x-for="l in webhookLog" :key="l.id">
+                        <tr class="border-t"><td class="p-1" x-text="fmtTimeISO(l.created_at)"></td>
+                          <td x-text="l.event"></td>
+                          <td class="text-center" x-text="l.attempt"></td>
+                          <td class="text-center">
+                            <span class="pill" :class="{
+                              'bg-green-100 text-green-800': l.status==='delivered',
+                              'bg-amber-100 text-amber-800': l.status==='retry'||l.status==='pending',
+                              'bg-rose-100 text-rose-800': l.status==='error'
+                            }" x-text="l.status"></span>
+                          </td>
+                          <td class="truncate max-w-[300px]" x-text="l.error||''"></td></tr>
+                      </template>
+                    </tbody></table>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </section>
+
+          <!-- Admin users -->
+          <section x-show="view === 'users'">
+            <div class="flex items-center justify-between mb-3">
+              <h2 class="text-xl font-semibold">Admin users</h2>
+              <button @click="openUserForm()" class="primary">+ New user</button>
+            </div>
+            <table class="bg-white shadow rounded w-full text-sm">
+              <thead class="bg-slate-100"><tr>
+                <th class="p-2 text-left">Username</th><th class="p-2">Role</th>
+                <th class="p-2">Tenant</th><th class="p-2">Enabled</th><th class="p-2">Locked</th>
+                <th class="p-2 text-left">Last login</th><th></th></tr></thead>
+              <tbody>
+                <template x-for="u in adminUsers" :key="u.id">
+                  <tr class="border-t">
+                    <td class="p-2" x-text="u.username"></td>
+                    <td class="p-2 text-center" x-text="u.role"></td>
+                    <td class="p-2 text-center" x-text="u.tenant_id||'—'"></td>
+                    <td class="p-2 text-center" x-text="u.enabled?'✓':'✗'"></td>
+                    <td class="p-2 text-center" x-text="u.locked_until?'🔒':''"></td>
+                    <td class="p-2" x-text="u.last_login_at?fmtTimeISO(u.last_login_at):'—'"></td>
+                    <td class="p-2 text-right space-x-1">
+                      <button class="ghostbtn" @click="resetUserPassword(u)">Reset pwd</button>
+                      <button class="ghostbtn" @click="toggleUser(u)" x-text="u.enabled?'Disable':'Enable'"></button>
+                      <button class="ghostbtn text-red-600" @click="deleteUser(u)">Xoá</button>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+
+            <div x-show="userForm" class="fixed inset-0 bg-black/30 grid place-items-center z-50" x-cloak>
+              <div class="bg-white rounded-xl p-6 w-[480px] space-y-3">
+                <h3 class="text-lg font-semibold">Tạo admin user</h3>
+                <template x-if="userForm">
+                  <div class="space-y-2 text-sm">
+                    <label>Username <input class="w-full border rounded p-1.5" x-model="userForm.username"></label>
+                    <label>Password (≥8) <input type="password" class="w-full border rounded p-1.5" x-model="userForm.password"></label>
+                    <label>Display name <input class="w-full border rounded p-1.5" x-model="userForm.display_name"></label>
+                    <label>Role
+                      <select class="w-full border rounded p-1.5" x-model="userForm.role">
+                        <option x-show="me.role==='superadmin'" value="superadmin">superadmin</option>
+                        <option value="tenant_admin">tenant_admin</option>
+                        <option value="supervisor">supervisor</option>
+                      </select>
+                    </label>
+                    <template x-if="me.role==='superadmin' && userForm.role !== 'superadmin'">
+                      <label>Tenant
+                        <select class="w-full border rounded p-1.5" x-model.number="userForm.tenant_id">
+                          <template x-for="t in tenants" :key="t.id">
+                            <option :value="t.id" x-text="t.slug + ' · ' + t.name"></option>
+                          </template>
+                        </select>
+                      </label>
+                    </template>
+                  </div>
+                </template>
+                <div class="flex justify-end gap-2 pt-2">
+                  <button @click="userForm=null" class="ghostbtn">Huỷ</button>
+                  <button @click="saveUser()" class="primary">Tạo</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Audit -->
+          <section x-show="view === 'audit'">
+            <h2 class="text-xl font-semibold mb-3">Audit log</h2>
+            <table class="bg-white shadow rounded w-full text-xs">
+              <thead class="bg-slate-100"><tr>
+                <th class="p-2 text-left">Khi</th><th class="p-2 text-left">Actor</th><th class="p-2">Role</th>
+                <th class="p-2 text-left">Action</th><th class="p-2">Target</th>
+                <th class="p-2">IP</th><th class="p-2 text-left">Detail</th></tr></thead>
+              <tbody>
+                <template x-for="a in audit" :key="a.id">
+                  <tr class="border-t">
+                    <td class="p-2" x-text="fmtTimeISO(a.at)"></td>
+                    <td class="p-2" x-text="a.actor||'—'"></td>
+                    <td class="p-2 text-center" x-text="a.role||''"></td>
+                    <td class="p-2 font-mono" x-text="a.action"></td>
+                    <td class="p-2 font-mono" x-text="(a.target_kind||'')+ (a.target_id?':'+a.target_id:'')"></td>
+                    <td class="p-2 text-xs" x-text="a.remote_addr||''"></td>
+                    <td class="p-2 text-xs truncate max-w-[400px]" x-text="a.detail||''"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </section>
+
+          <!-- Recording usage dashboard (superadmin only) -->
+          <section x-show="view === 'recUsage'">
+            <h2 class="text-xl font-semibold mb-3">Dung lượng ghi âm & media theo tenant</h2>
+            <p class="text-xs text-slate-500 mb-3">Tenant &gt;=80% quota được tô cam. Nhấn "Scan" để quét lại file trên đĩa.</p>
+            <div class="flex gap-2 mb-3">
+              <button class="ghostbtn" @click="loadRecUsage()">↻ Refresh</button>
+              <button class="ghostbtn" @click="scanAllRecordings()">Scan disk → DB</button>
+            </div>
+            <table class="bg-white shadow rounded w-full text-sm">
+              <thead class="bg-slate-100"><tr>
+                <th class="p-2 text-left">Tenant</th>
+                <th class="p-2">Enabled</th>
+                <th class="p-2 text-right">Recordings (files / dung lượng)</th>
+                <th class="p-2 text-right">Quota</th>
+                <th class="p-2 text-right">Media (files / dung lượng)</th>
+                <th class="p-2 text-right">Tổng</th>
+                <th class="p-2">Retention / Overflow / CDR</th>
+              </tr></thead>
+              <tbody>
+                <template x-for="u in (recUsage||[])" :key="u.id">
+                  <tr class="border-t" :class="u.quota_warn ? 'bg-amber-50' : ''">
+                    <td class="p-2"><span class="font-medium" x-text="u.name"></span> <span class="text-xs text-slate-500" x-text="'('+u.slug+')'"></span></td>
+                    <td class="p-2 text-center" x-text="u.recording_enabled ? '✓' : '✗'"></td>
+                    <td class="p-2 text-right" x-text="u.recording_files + ' / ' + humanBytes(u.recording_used_bytes)"></td>
+                    <td class="p-2 text-right" x-text="u.recording_quota_bytes===0 ? '∞' : humanBytes(u.recording_quota_bytes)"></td>
+                    <td class="p-2 text-right" x-text="u.media_files + ' / ' + humanBytes(u.media_used_bytes)"></td>
+                    <td class="p-2 text-right font-medium" x-text="humanBytes(u.total_bytes)"></td>
+                    <td class="p-2 text-xs"
+                        x-text="(u.recording_retention_days===0 ? 'mãi' : u.recording_retention_days+'d') + ' / ' + u.recording_overflow + ' / ' + (u.cdr_retention_days===0 ? 'mãi' : u.cdr_retention_days+'d')"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </section>
+
+          <!-- Roles & permissions -->
+          <section x-show="view === 'roles'">
+            <h2 class="text-xl font-semibold mb-3">Vai trò &amp; quyền</h2>
+            <p class="text-xs text-slate-500 mb-3">
+              Bảng dưới đây khớp 1:1 với RBAC trong backend (<code>roleAllowsWrite()</code> + per-handler guard).
+            </p>
+            <div class="bg-white rounded shadow p-4 mb-4 text-sm">
+              <h3 class="font-medium mb-2">Đăng nhập</h3>
+              <ul class="list-disc pl-5 space-y-1">
+                <li>Superadmin / Tenant admin / Supervisor: <a class="text-sky-600 underline" href="/pbx-admin/">/pbx-admin/</a></li>
+                <li>End-user (ext): <a class="text-sky-600 underline" href="/pbx-admin/portal/">/pbx-admin/portal/</a> — đăng nhập bằng <code>ext@domain</code> + mật khẩu SIP.</li>
+              </ul>
+            </div>
+            <div class="overflow-auto">
+              <table class="bg-white shadow rounded w-full text-xs">
+                <thead class="bg-slate-100">
+                  <tr>
+                    <th class="p-2 text-left">Chức năng</th>
+                    <th class="p-2">Superadmin</th>
+                    <th class="p-2">Tenant admin</th>
+                    <th class="p-2">Supervisor</th>
+                    <th class="p-2">End user (ext)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="r in rolesMatrix" :key="r.name">
+                    <tr class="border-t">
+                      <td class="p-2 font-medium" x-text="r.name"></td>
+                      <td class="p-2 text-center" x-text="r.sa"></td>
+                      <td class="p-2 text-center" x-text="r.ta"></td>
+                      <td class="p-2 text-center" x-text="r.sup"></td>
+                      <td class="p-2 text-center" x-text="r.eu"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+            <div class="mt-4 bg-white rounded shadow p-4 text-sm">
+              <h3 class="font-medium mb-2">Báo cáo &amp; dashboard theo role</h3>
+              <ul class="list-disc pl-5 space-y-1">
+                <li><strong>Superadmin</strong>: Dashboard toàn hệ thống, Recording usage theo tenant, Audit log đầy đủ, Grafana (tất cả tenant).</li>
+                <li><strong>Tenant admin</strong>: Dashboard của tenant, CDR, Extension, Media, Recordings của tenant, Audit log của tenant, Grafana lọc theo slug.</li>
+                <li><strong>Supervisor</strong>: Mọi báo cáo như tenant admin nhưng read-only — không ghi, không xoá, không cấu hình.</li>
+                <li><strong>End user</strong>: Nhật ký cuộc gọi của ext mình (<code>/portal/history</code>), ghi âm của ext mình, thư mục nội bộ, đổi mật khẩu SIP.</li>
+              </ul>
+            </div>
+          </section>
+
+          <!-- Account (change own password) -->
+          <section x-show="view === 'account'">
+            <h2 class="text-xl font-semibold mb-3">Tài khoản của tôi</h2>
+            <div class="bg-white rounded shadow p-6 max-w-md space-y-3 text-sm">
+              <div><span class="text-slate-500">Username: </span><span x-text="me.username"></span></div>
+              <div><span class="text-slate-500">Role: </span><span x-text="me.role"></span></div>
+              <h3 class="pt-4 font-medium">Đổi mật khẩu</h3>
+              <input type="password" placeholder="Mật khẩu hiện tại" class="w-full border rounded p-1.5" x-model="pwd.old">
+              <input type="password" placeholder="Mật khẩu mới (≥8)" class="w-full border rounded p-1.5" x-model="pwd.new1">
+              <input type="password" placeholder="Nhập lại" class="w-full border rounded p-1.5" x-model="pwd.new2">
+              <button @click="changeOwnPassword()" class="primary">Đổi</button>
+              <div x-show="pwd.msg" class="text-xs text-slate-600" x-text="pwd.msg"></div>
+            </div>
+          </section>
+
+        </main>
+      </div>
+    </template>
+  </div>
+</template>
+
+<!-- ========== PORTAL APP (end-user) ======================================== -->
+<template id="tmpl-portal-app">
+  <div x-data="portalApp()" x-init="init()" class="min-h-screen">
+    <template x-if="!me">
+      <div class="min-h-screen grid place-items-center">
+        <form @submit.prevent="login()" class="bg-white rounded-xl shadow p-8 w-96 space-y-4">
+          <h1 class="text-xl font-semibold">Cổng cá nhân</h1>
+          <p class="text-xs text-slate-500">Đăng nhập bằng ext@domain + mật khẩu SIP. Ví dụ: <code>1099@td1.tekomi.vn</code>.</p>
+          <input x-model="loginForm.user" placeholder="ext@domain" class="w-full border rounded p-2" autofocus>
+          <input x-model="loginForm.password" type="password" placeholder="SIP password" class="w-full border rounded p-2">
+          <button class="w-full py-2 rounded bg-slate-800 text-white">Sign in</button>
+          <div x-show="loginErr" class="text-red-600 text-sm" x-text="loginErr"></div>
+          <div class="text-xs text-slate-500">Admin / tenant_admin dùng <a class="text-sky-600 underline" href="..">trang quản trị</a>.</div>
+        </form>
+      </div>
+    </template>
+    <template x-if="me">
+      <div class="max-w-5xl mx-auto p-6 space-y-4">
+        <div class="flex items-center gap-3">
+          <div>
+            <div class="text-xs text-slate-500">Extension</div>
+            <div class="text-lg font-semibold" x-text="me.ext + '@' + me.domain"></div>
+          </div>
+          <button @click="view='history'" class="ghostbtn" :class="view==='history'?'bg-slate-200':''">Lịch sử</button>
+          <button @click="view='recordings'; loadRecordings()" class="ghostbtn" :class="view==='recordings'?'bg-slate-200':''">Ghi âm</button>
+          <button @click="view='vpn'; generatePortalVPN()" class="ghostbtn" :class="view==='vpn'?'bg-slate-200':''">Kết nối VPN</button>
+          <button @click="view='settings'" class="ghostbtn" :class="view==='settings'?'bg-slate-200':''">Cài đặt</button>
+          <button @click="view='directory'" class="ghostbtn" :class="view==='directory'?'bg-slate-200':''">Danh bạ</button>
+          <button @click="view='password'" class="ghostbtn" :class="view==='password'?'bg-slate-200':''">Mật khẩu SIP</button>
+          <button @click="logout()" class="ghostbtn ml-auto">Thoát</button>
+        </div>
+        <template x-if="me.must_change_password">
+          <div class="bg-amber-50 border border-amber-200 rounded p-3 text-sm">
+            Bạn đang dùng mật khẩu mặc định/yếu. <button @click="view='password'" class="underline text-amber-700">Đổi ngay</button>.
+          </div>
+        </template>
+
+        <section x-show="view==='history'">
+          <div class="flex items-center gap-2 mb-2 text-sm">
+            <label>Khoảng</label>
+            <select x-model="histDays" @change="loadCDR()" class="border rounded p-1">
+              <option value="7">7 ngày</option><option value="30">30 ngày</option><option value="90">90 ngày</option>
+            </select>
+          </div>
+          <div class="bg-white rounded shadow overflow-hidden"><table class="cdr w-full">
+            <thead class="bg-slate-100"><tr><th class="text-left">Khi</th><th class="text-left">Đối phương</th>
+              <th>Hướng</th><th>Thời lượng</th><th class="text-left">Kết thúc</th><th>Ghi âm</th></tr></thead>
+            <tbody>
+              <template x-for="c in cdr" :key="c.uuid">
+                <tr><td x-text="fmtTime(c.start)"></td>
+                  <td class="font-mono" x-text="c.direction==='inbound' ? (c.caller_num||'') : (c.destination||'')"></td>
+                  <td class="text-center" x-text="c.direction"></td>
+                  <td class="text-center" x-text="fmtDur(c.billsec)"></td>
+                  <td x-text="c.hangup"></td>
+                  <td class="text-center" x-text="c.has_recording?'●':''"></td></tr>
+              </template>
+            </tbody>
+          </table></div>
+        </section>
+
+        <section x-show="view==='settings'" class="bg-white rounded shadow p-4 text-sm space-y-4 max-w-xl">
+          <h3 class="font-medium">Chế độ cuộc gọi</h3>
+          <label class="flex items-center gap-2"><input type="checkbox" x-model="state.dnd"> Không làm phiền (DND)</label>
+          <label class="block">Chuyển tiếp
+            <select class="w-full border rounded p-1.5" x-model="state.cfwd_mode">
+              <option value="none">Tắt</option>
+              <option value="always">Luôn luôn</option>
+              <option value="busy">Khi bận</option>
+              <option value="noanswer">Khi không trả lời</option>
+            </select>
+          </label>
+          <label x-show="state.cfwd_mode !== 'none'" class="block">Số chuyển tiếp
+            <input class="w-full border rounded p-1.5" x-model="state.cfwd_number" placeholder="Ví dụ 0912345678">
+          </label>
+          <label class="block">Caller-ID khi gọi ra
+            <select class="w-full border rounded p-1.5" x-model.number="state.preferred_outbound_did">
+              <option :value="null">— mặc định —</option>
+              <template x-for="d in myDIDs" :key="d.id">
+                <option :value="d.id" x-text="d.number"></option>
+              </template>
+            </select>
+          </label>
+          <button @click="saveState()" class="primary">Lưu</button>
+          <div x-show="stateMsg" class="text-xs text-slate-600" x-text="stateMsg"></div>
+        </section>
+
+        <section x-show="view==='vpn'">
+          <h2 class="text-xl font-semibold mb-3">Kết nối VPN cho miPhone</h2>
+          <p class="text-sm text-slate-600 mb-3">Sinh code dùng 1 lần. Cài variant <strong>miPhone VPN</strong>, quét QR, bật nút VPN. Nếu vượt quota tenant hoặc tenant không bật VPN, nút sẽ trả lỗi.</p>
+          <button class="ghostbtn" @click="generatePortalVPN()">Tạo code mới</button>
+          <template x-if="vpnCode">
+            <div class="mt-3 space-y-2 text-sm">
+              <div class="font-mono text-2xl text-center bg-slate-100 py-3 rounded" x-text="vpnCode.code"></div>
+              <img class="mx-auto border" :src="qrPortalURL(vpnCode.qr_payload)" width="220" height="220">
+              <p class="text-xs text-slate-500">Code hết hạn lúc <span x-text="new Date(vpnCode.expires_at).toLocaleTimeString('vi-VN')"></span>.</p>
+            </div>
+          </template>
+          <template x-if="vpnCodeErr">
+            <p class="text-red-600 text-sm" x-text="vpnCodeErr"></p>
+          </template>
+        </section>
+
+                <section x-show="view==='recordings'">
+          <h3 class="font-medium mb-2">Ghi âm của ext <span class="font-mono" x-text="me && me.ext"></span></h3>
+          <p class="text-xs text-slate-500 mb-2">Bạn chỉ nghe/tải được ghi âm cuộc gọi của ext mình.</p>
+          <table class="bg-white rounded shadow w-full text-sm">
+            <thead class="bg-slate-100"><tr>
+              <th class="p-2 text-left">Thời gian</th>
+              <th class="p-2 text-left">UUID</th>
+              <th class="p-2 text-left">Từ → Đến</th>
+              <th class="p-2 text-right">Phút</th>
+              <th class="p-2"></th>
+            </tr></thead>
+            <tbody>
+              <template x-for="f in (recordings||[])" :key="f.id">
+                <tr class="border-t">
+                  <td class="p-2 text-xs whitespace-nowrap" x-text="new Date(f.start_stamp || f.recorded_at).toLocaleString('vi-VN')"></td>
+                  <td class="p-2 text-xs" x-text="f.call_uuid ? f.call_uuid.slice(0,8) : '—'"></td>
+                  <td class="p-2 text-xs" x-text="(f.caller_id_number||f.caller_num||'?')+' → '+(f.destination_number||f.dest_num||'?')"></td>
+                  <td class="p-2 text-right" x-text="f.duration_s ? (f.duration_s/60).toFixed(1) : '—'"></td>
+                  <td class="p-2 text-right whitespace-nowrap">
+                    <audio controls preload="none" :src="'api/portal/recordings/' + f.id" style="height:28px;width:220px;vertical-align:middle"></audio>
+                    <a class="ghostbtn ml-1" :href="'api/portal/recordings/' + f.id" download>↓</a>
+                  </td>
+                </tr>
+              </template>
+              <tr x-show="!(recordings||[]).length">
+                <td colspan="5" class="p-3 text-center text-xs text-slate-500">Chưa có ghi âm nào.</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section x-show="view==='directory'">
+          <h3 class="font-medium mb-2">Danh bạ nội bộ</h3>
+          <table class="bg-white rounded shadow w-full text-sm"><thead class="bg-slate-100">
+            <tr><th class="p-2 text-left">Ext</th><th class="p-2 text-left">Mô tả</th></tr></thead>
+            <tbody>
+              <template x-for="d in directory" :key="d.ext">
+                <tr class="border-t"><td class="p-2 font-mono" x-text="d.ext"></td>
+                  <td class="p-2" x-text="d.description||''"></td></tr>
+              </template>
+            </tbody>
+          </table>
+        </section>
+
+        <section x-show="view==='password'" class="bg-white rounded shadow p-4 text-sm space-y-3 max-w-md">
+          <h3 class="font-medium">Đổi mật khẩu SIP</h3>
+          <p class="text-xs text-slate-500">Sau khi đổi, thiết bị SIP (miPhone/điện thoại) PHẢI đăng ký lại với mật khẩu mới.</p>
+          <input type="password" placeholder="Mật khẩu SIP hiện tại" class="w-full border rounded p-1.5" x-model="pwd.old">
+          <input type="password" placeholder="Mật khẩu mới (≥8)" class="w-full border rounded p-1.5" x-model="pwd.new1">
+          <input type="password" placeholder="Nhập lại" class="w-full border rounded p-1.5" x-model="pwd.new2">
+          <button @click="changePassword()" class="primary">Đổi</button>
+          <div x-show="pwd.msg" class="text-xs text-slate-600" x-text="pwd.msg"></div>
+        </section>
+      </div>
+    </template>
+  </div>
+</template>
+
+<script>window.__charts = {};
+// ----------------------------------------------------------------------
+// Helpers shared by both apps.
+// ----------------------------------------------------------------------
+function api(path, opts = {}) {
+  opts.credentials = 'include';
+  opts.headers = Object.assign({'Content-Type':'application/json'}, opts.headers || {});
+  return fetch(path, opts).then(async r => {
+    if (!r.ok) {
+      let msg = r.statusText;
+      try { const j = await r.json(); if (j.error) msg = j.error; } catch(e){}
+      const err = new Error(msg); err.status = r.status; throw err;
+    }
+    return r.json().catch(() => ({}));
+  });
+}
+function fmtTime(ts) { if (!ts) return ''; return new Date(ts*1000).toLocaleString('vi-VN'); }
+function fmtTimeISO(s) { if (!s) return ''; return new Date(s).toLocaleString('vi-VN'); }
+function fmtDur(s) { if (!s) return '—'; const m = Math.floor(s/60), r = s%60; return m + ':' + String(r).padStart(2,'0'); }
+
+// Pick mode from URL and swap the right template into the shell BEFORE
+// Alpine picks up the x-data attributes.
+(function bootShell() {
+  const mode = location.pathname.replace(/\/+$/, '').endsWith('/portal') ? 'portal' : 'admin';
+  const tmpl = document.getElementById(mode === 'portal' ? 'tmpl-portal-app' : 'tmpl-admin-app');
+  document.getElementById('shell').innerHTML = tmpl.innerHTML;
+})();
+
+// ---------- Admin SPA ----------
+function adminApp() {
+  return {
+    me: null, view: 'dashboard',
+    loginForm: {username:'', password:''}, loginErr: '',
+    nav: [],
+    tenants: [], detail: null, extensions: [], dids: [], cdr: [],
+    trunks: [], tpls: [], limits: null, newTplKind: 'did_forward',
+    trunkForm: null, tplForm: null,
+    trunkStatus: [], trunkStatusAt: null, trunkStatusTimer: null,
+    media: {files: [], total_bytes: 0, quota_bytes: 0},
+    rec: {recordings: [], used_bytes: 0, quota_bytes: 0, retention_days: 0, enabled: true, overflow: 'stop', from:'', to:'', ext:'', lastCleanup: null},
+    vpn: {peers: [], showCode: false, showGen: false, codeForm: {ext_number:'', device_name:''}, genForm: {ext_number:'', device_name:''}, codeResult: null, genResult: null},
+    live: {calls: [], active: 0, ringing: 0, total: 0, concurrent_max: 0},
+    liveTimer: null,
+    mon: {show: false, mode: 'listen', call: null, supervisor_ext: ''},
+    recSettings: null,
+    recUsage: [],
+    rolesMatrix: [
+      {name:'Xem tenant của mình',             sa:'✓ (mọi tenant)', ta:'✓', sup:'✓',  eu:'—'},
+      {name:'Tạo / sửa tenant',                sa:'✓',             ta:'—', sup:'—',  eu:'—'},
+      {name:'Tạo / sửa / xoá extension',       sa:'✓',             ta:'✓', sup:'—',  eu:'—'},
+      {name:'Reset mật khẩu SIP ext',          sa:'✓',             ta:'✓', sup:'—',  eu:'(của chính mình)'},
+      {name:'Trunk CRUD + status',             sa:'✓',             ta:'✓', sup:'xem', eu:'—'},
+      {name:'Dialplan template (IVR, business_hours, …)', sa:'✓',  ta:'✓', sup:'xem', eu:'—'},
+      {name:'Media library (upload / xoá)',    sa:'✓',             ta:'✓', sup:'xem', eu:'—'},
+      {name:'Ghi âm: xem danh sách',           sa:'✓',             ta:'✓', sup:'✓',  eu:'(của ext mình)'},
+      {name:'Ghi âm: nghe / tải',              sa:'✓',             ta:'✓', sup:'✓',  eu:'(của ext mình)'},
+      {name:'Ghi âm: xoá',                     sa:'✓',             ta:'✓', sup:'—',  eu:'—'},
+      {name:'Quota / retention ghi âm, CDR',   sa:'✓',             ta:'xem', sup:'xem', eu:'—'},
+      {name:'Dọn ghi âm thủ công (live)',      sa:'✓',             ta:'dry-run', sup:'—', eu:'—'},
+      {name:'Giới hạn & outbound policy',      sa:'✓',             ta:'xem', sup:'xem', eu:'—'},
+      {name:'Webhook / webhook log',           sa:'✓',             ta:'✓', sup:'xem', eu:'—'},
+      {name:'CDR của tenant',                  sa:'✓',             ta:'✓', sup:'✓',  eu:'(của ext mình)'},
+      {name:'Audit log',                       sa:'toàn hệ thống',  ta:'của tenant', sup:'của tenant', eu:'—'},
+      {name:'Quản lý admin users (tenant_users)', sa:'✓',          ta:'✓ (trong tenant)', sup:'—', eu:'—'},
+      {name:'Đổi mật khẩu của chính mình',     sa:'✓',             ta:'✓', sup:'✓',  eu:'✓'},
+      {name:'VPN: xem peers tenant',           sa:'✓',             ta:'✓', sup:'xem',  eu:'(portal)'},
+      {name:'VPN: tạo code / .conf, thu hồi peer', sa:'✓',         ta:'✓', sup:'—',    eu:'(portal, chỉ ext mình)'},
+      {name:'VPN: đặt vpn_peers_max, require_tls', sa:'✓',         ta:'xem', sup:'xem', eu:'—'},
+      {name:'Cuộc gọi trực tiếp: xem danh sách',   sa:'✓ (toàn hệ thống)', ta:'✓', sup:'✓',  eu:'—'},
+      {name:'Nghe lén / whisper / barge',          sa:'✓',             ta:'✓', sup:'✓',  eu:'—'},
+      {name:'Hangup cuộc gọi',                     sa:'✓',             ta:'✓', sup:'—',  eu:'—'},
+      {name:'Bật/tắt monitoring_enabled tenant',   sa:'✓',             ta:'xem', sup:'xem', eu:'—'},
+    ],
+    webhook: {}, webhookLog: [], adminUsers: [], audit: [],
+    dash: { range: '7', tenantID: '', data: null },
+    chartCache: {},
+    tenantForm: null, extForm: null, userForm: null,
+
+    humanBytes(n) {
+      if (!n) return '0 B';
+      const u = ['B','KB','MB','GB','TB'];
+      let i=0; while (n >= 1024 && i < u.length-1) { n /= 1024; i++; }
+      return (n<10 ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
+    },
+
+    // ---------- VPN (phase 2i) ----------
+    async loadVPN() {
+      try {
+        const data = await api('api/tenants/' + this.detail.id + '/vpn/peers');
+        this.vpn.peers = data;
+      } catch(e) { this.vpn.peers = []; }
+    },
+
+    // ---------- Live calls + monitor (phase 2j) ----------
+    async loadLiveCalls() {
+      try {
+        const d = await api('api/tenants/' + this.detail.id + '/calls/live');
+        Object.assign(this.live, d);
+      } catch(e) { /* ignore transient ESL error */ }
+    },
+    startLiveCallsPoll() {
+      this.loadLiveCalls();
+      this.liveTimer = setInterval(() => this.loadLiveCalls(), 4000);
+    },
+    stopLiveCallsPoll() {
+      if (this.liveTimer) { clearInterval(this.liveTimer); this.liveTimer = null; }
+    },
+    openMonitor(c, mode) {
+      if (!this.detail.monitoring_enabled) { alert('Tenant chưa bật monitoring.'); return; }
+      this.mon.call = c; this.mon.mode = mode; this.mon.show = true;
+      this.mon.supervisor_ext = this.me.ext_number || '';
+    },
+    async submitMonitor() {
+      if (!this.mon.supervisor_ext) { alert('Nhập ext của bạn'); return; }
+      try {
+        const body = JSON.stringify({supervisor_ext: this.mon.supervisor_ext, mode: this.mon.mode});
+        const r = await api('api/tenants/' + this.detail.id + '/calls/' + this.mon.call.uuid + '/monitor',
+          {method:'POST', body});
+        this.mon.show = false;
+        alert(r.hint || ('Đã gửi lệnh ' + r.mode));
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async hangupCall(c) {
+      if (!confirm('Hangup cuộc gọi ' + c.uuid.slice(0,8) + '?')) return;
+      try {
+        await api('api/tenants/' + this.detail.id + '/calls/' + c.uuid + '/hangup', {method:'POST'});
+        this.loadLiveCalls();
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async saveMonitorSettings() {
+      const body = JSON.stringify({monitoring_enabled: this.detail.monitoring_enabled,
+                                   monitor_concurrent_max: this.detail.monitor_concurrent_max});
+      try {
+        await api('api/tenants/' + this.detail.id + '/monitor-settings', {method:'PATCH', body});
+        this.loadTenantDetail(this.detail.id);
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+
+    openVPNCode() {
+      this.vpn.codeForm = {ext_number:'', device_name:''};
+      this.vpn.codeResult = null;
+      this.vpn.showCode = true;
+    },
+    async submitVPNCode() {
+      try {
+        this.vpn.codeResult = await api('api/tenants/' + this.detail.id + '/vpn/peers', {
+          method:'POST', body: JSON.stringify(this.vpn.codeForm)
+        });
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    openVPNGenerate() {
+      this.vpn.genForm = {ext_number:'', device_name:''};
+      this.vpn.genResult = null;
+      this.vpn.showGen = true;
+    },
+    async submitVPNGen() {
+      try {
+        this.vpn.genResult = await api('api/tenants/' + this.detail.id + '/vpn/peers/generate', {
+          method:'POST', body: JSON.stringify(this.vpn.genForm)
+        });
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async revokePeer(p) {
+      if (!confirm('Thu hồi peer "' + p.device_name + '" (' + p.allowed_ip + ')?')) return;
+      try {
+        await api('api/tenants/' + this.detail.id + '/vpn/peers/' + p.id, {method:'DELETE'});
+        this.loadVPN();
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async saveVPNSettings() {
+      const body = JSON.stringify({vpn_peers_max: this.detail.vpn_peers_max, require_tls: this.detail.require_tls});
+      try {
+        await api('api/tenants/' + this.detail.id + '/vpn-settings', {method:'PATCH', body});
+        this.loadTenantDetail(this.detail.id);
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    qrCodeURL(payload) {
+      // Render QR fully client-side so the one-time enroll code never leaves
+      // the operator's browser. qrcode-generator is loaded in <head>.
+      try {
+        const q = qrcode(0, 'M');
+        q.addData(JSON.stringify(payload));
+        q.make();
+        return q.createDataURL(5, 4);
+      } catch(e) { return ''; }
+    },
+    confBlobURL(txt) {
+      return 'data:application/x-wireguard-conf;charset=utf-8,' + encodeURIComponent(txt);
+    },
+    copyText(t) { try { navigator.clipboard.writeText(t); } catch(e) {} },
+
+    async loadRecordings() {
+      const q = new URLSearchParams();
+      if (this.rec.from) q.set('from', this.rec.from);
+      if (this.rec.to)   q.set('to', this.rec.to);
+      if (this.rec.ext)  q.set('ext', this.rec.ext);
+      try {
+        const data = await api('api/tenants/' + this.detail.id + '/recordings?' + q.toString());
+        Object.assign(this.rec, data);
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async deleteRecording(f) {
+      if (!confirm('Xoá ghi âm ' + (f.ext_number||'') + ' lúc ' + new Date(f.start_stamp || f.recorded_at).toLocaleString('vi-VN') + '?')) return;
+      try {
+        await api('api/tenants/' + this.detail.id + '/recordings/' + f.id, {method:'DELETE'});
+        this.loadRecordings();
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async runCleanup(dry) {
+      try {
+        const r = await api('api/tenants/' + this.detail.id + '/recordings/cleanup',
+                            {method:'POST', body: JSON.stringify({dry_run: dry})});
+        this.rec.lastCleanup = r;
+        if (!dry) this.loadRecordings();
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    openRecordingSettings() {
+      const t = this.detail;
+      this.recSettings = {
+        recording_enabled:        t.recording_enabled,
+        recording_quota_bytes:    t.recording_quota_bytes,
+        recording_retention_days: t.recording_retention_days,
+        recording_overflow:       t.recording_overflow || 'stop',
+        cdr_retention_days:       t.cdr_retention_days || 0,
+        _quota_mb: Math.round((t.recording_quota_bytes||0) / 1024 / 1024),
+      };
+    },
+    async saveRecordingSettings() {
+      const s = this.recSettings;
+      s.recording_quota_bytes = Math.max(0, s._quota_mb|0) * 1024 * 1024;
+      try {
+        await api('api/tenants/' + this.detail.id + '/recording-settings',
+                  {method:'PATCH', body: JSON.stringify(s)});
+        this.recSettings = null;
+        this.loadTenants();
+        this.loadRecordings();
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async loadRecUsage() {
+      try { this.recUsage = await api('api/recording-usage'); }
+      catch(e) { this.recUsage = []; }
+    },
+    async scanAllRecordings() {
+      // Trigger a scan for each known tenant; superadmin only.
+      for (const t of (this.tenants||[])) {
+        try { await api('api/tenants/' + t.id + '/recordings/scan', {method:'POST'}); }
+        catch(e) { /* tenant may lack dir yet */ }
+      }
+      this.loadRecUsage();
+      alert('Scan xong.');
+    },
+
+    // ----- TRUNK STATUS -----
+    async loadTrunkStatus() {
+      try {
+        this.trunkStatus = await api('api/tenants/' + this.detail.id + '/trunks/status');
+        this.trunkStatusAt = new Date();
+      } catch(e){}
+    },
+    trunkStatusOf(gw) {
+      if (!gw) return null;
+      return this.trunkStatus.find(s => s.gateway === gw);
+    },
+    badgeClass(s) {
+      const badge = (s && s.badge) || 'unknown';
+      return {
+        up:      'bg-green-100 text-green-800',
+        trying:  'bg-amber-100 text-amber-800',
+        down:    'bg-rose-100 text-rose-800',
+        unreg:   'bg-slate-200 text-slate-600',
+        unknown: 'bg-slate-100 text-slate-500',
+      }[badge];
+    },
+    trunkBadgeLabel(s) {
+      if (!s) return '—';
+      return ({
+        up:'UP', trying:'TRYING', down:'DOWN',
+        unreg:'IP-auth / no ping', unknown: s.state || '?',
+      })[s.badge] || s.badge;
+    },
+    trunkTooltip(s) {
+      if (!s) return 'Chưa có dữ liệu trạng thái.';
+      const lines = [
+        'State: ' + (s.state||'?') + '  Status: ' + (s.status||'?'),
+        s.reason,
+      ];
+      if (s.ping_freq) lines.push('Ping mỗi ' + s.ping_freq + 's, lần gần nhất ' + s.ping_time_ms + 'ms, PingState ' + (s.ping_state||'?'));
+      if (s.uptime_s) lines.push('Uptime ' + s.uptime_s + 's, calls out ' + (s.calls_out||0) + ', failed ' + (s.failed_calls_out||0));
+      if (this.trunkStatusAt) lines.push('Cập nhật ' + this.trunkStatusAt.toLocaleTimeString('vi-VN'));
+      return lines.join('\n');
+    },
+
+    // ----- MEDIA -----
+    async uploadMediaFile(file) {
+      if (!file) return;
+      const fd = new FormData(); fd.append('file', file);
+      try {
+        const r = await fetch('api/tenants/' + this.detail.id + '/media',
+          {method:'POST', body: fd, credentials:'include'});
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || r.statusText);
+        this.media = await api('api/tenants/' + this.detail.id + '/media');
+        alert('Upload xong: ' + data.filename + ' (' + data.duration_ms + ' ms, ' + data.sample_rate + ' Hz)');
+      } catch(e){ alert(e.message); }
+    },
+    async deleteMediaFile(f) {
+      if (!confirm('Xoá ' + f.filename + '?')) return;
+      try { await api('api/tenants/' + this.detail.id + '/media/' + f.id, {method:'DELETE'});
+        this.media = await api('api/tenants/' + this.detail.id + '/media');
+      } catch(e){ alert(e.message); }
+    },
+
+    // ----- TRUNKS -----
+    openTrunkForm(t) {
+      this.trunkForm = t ? Object.assign({auth_pass: ''}, t) : {
+        name:'', host:'', port:5060, transport:'udp', auth_mode:'register',
+        auth_user:'', auth_pass:'', caller_id:'', enabled:true, notes:'',
+      };
+    },
+    async saveTrunk() {
+      const t = this.trunkForm; this.trunkForm = null;
+      try {
+        if (t.id) await api('api/tenants/' + this.detail.id + '/trunks/' + t.id, {method:'PUT', body: JSON.stringify(t)});
+        else {
+          const r = await api('api/tenants/' + this.detail.id + '/trunks', {method:'POST', body: JSON.stringify(t)});
+          alert('Trunk tạo xong.\nGateway tên: ' + r.gateway_name + '\n' + (r.note||''));
+        }
+        this.tabChanged();
+      } catch(e){ alert(e.message); }
+    },
+    async deleteTrunk(t) {
+      if (!confirm('Xoá trunk ' + t.name + '?')) return;
+      try { await api('api/tenants/' + this.detail.id + '/trunks/' + t.id, {method:'DELETE'}); this.tabChanged(); }
+      catch(e){ alert(e.message); }
+    },
+
+    // ----- DIALPLAN TEMPLATES -----
+    openTplForm(t, kind) {
+      const skeletons = {
+        did_forward: {did:'', target:{kind:'ext', val:''}},
+        ring_group: {trigger:'', exts:[], strategy:'simultaneous', ring_seconds:30, fallback:{kind:'', val:''}},
+        business_hours: {trigger:'', timezone:'Asia/Ho_Chi_Minh', open_hours:[], holidays:[], open_target:{kind:'ext',val:''}, closed_target:{kind:'ext',val:''}},
+        ivr: {trigger:'', greeting_file:'', timeout_ms:5000, keys:{}, default:{kind:'ext', val:''}},
+        timed_ring: {trigger:'', timezone:'Asia/Ho_Chi_Minh', frames:[{name:'', days:[1,2,3,4,5,6,7], from:'', to:'', stages:[{exts:[], seconds:20}]}], fallback:{kind:'', val:''}},
+      };
+      this.tplForm = t ? Object.assign({}, t, {config: Object.assign(skeletons[kind], t.config || {})}) : {
+        name:'', kind, enabled:true, config: skeletons[kind],
+      };
+    },
+    tplToggleDay(f, d) {
+      f.days = f.days || [];
+      const i = f.days.indexOf(d);
+      if (i >= 0) f.days.splice(i, 1); else { f.days.push(d); f.days.sort(); }
+    },
+    async saveTpl() {
+      const t = this.tplForm; this.tplForm = null;
+      const payload = {name: t.name, kind: t.kind, enabled: t.enabled, config: t.config};
+      try {
+        if (t.id) await api('api/tenants/' + this.detail.id + '/dialplan/' + t.id, {method:'PUT', body: JSON.stringify(payload)});
+        else await api('api/tenants/' + this.detail.id + '/dialplan', {method:'POST', body: JSON.stringify(payload)});
+        this.tabChanged();
+      } catch(e){ alert(e.message); }
+    },
+    async deleteTpl(t) {
+      if (!confirm('Xoá template "' + t.name + '"?')) return;
+      try { await api('api/tenants/' + this.detail.id + '/dialplan/' + t.id, {method:'DELETE'}); this.tabChanged(); }
+      catch(e){ alert(e.message); }
+    },
+    async previewTpl(t) {
+      try {
+        const r = await fetch('api/tenants/' + this.detail.id + '/dialplan/' + t.id + '/preview',
+          {credentials:'include'});
+        const xml = await r.text();
+        alert(xml);
+      } catch(e){ alert(e.message); }
+    },
+
+    // ----- LIMITS -----
+    async loadLimits() {
+      try { this.limits = await api('api/tenants/' + this.detail.id + '/limits'); } catch(e){}
+    },
+    async saveLimits() {
+      try { await api('api/tenants/' + this.detail.id + '/limits', {method:'PUT', body: JSON.stringify(this.limits)}); alert('Đã lưu'); }
+      catch(e){ alert(e.message); }
+    },
+    pwd: { old:'', new1:'', new2:'', msg:'' },
+
+    async init() {
+      try { this.me = await api('api/me'); this.buildNav(); this.loadTenants(); this.loadDash(); }
+      catch(e) {}
+      // react to nav changes without a mutation observer
+      this.$watch('view', v => {
+        if (v==='users') this.loadAdminUsers();
+        if (v==='audit') this.loadAudit();
+        if (v==='dashboard') this.loadDash();
+        if (v==='recUsage') this.loadRecUsage();
+      });
+    },
+    buildNav() {
+      const n = [{id:'dashboard', icon:'📊', label:'Dashboard'}];
+      n.push({id:'tenants', icon:'🏢', label: this.me.role==='superadmin' ? 'Tenants' : 'My tenant'});
+      n.push({id:'users',   icon:'👥', label:'Admin users'});
+      if (this.me.role === 'superadmin') {
+        n.push({id:'recUsage', icon:'🎙️', label:'Recording usage'});
+      }
+      n.push({id:'roles',   icon:'🔐', label:'Vai trò & quyền'});
+      n.push({id:'audit',   icon:'📝', label:'Audit log'});
+      this.nav = n;
+      if (this.me.role !== 'superadmin' && this.me.tenant_id) {
+        this.dash.tenantID = this.me.tenant_id;
+      }
+    },
+    async login() {
+      this.loginErr = '';
+      try {
+        await api('api/login', {method:'POST', body: JSON.stringify(this.loginForm)});
+        this.me = await api('api/me'); this.buildNav(); this.loadTenants(); this.loadDash();
+      } catch(e) { this.loginErr = e.message; }
+    },
+    async logout() { try { await api('api/logout', {method:'POST'}); } catch(e){} this.me = null; },
+    statusPill(s) { return {
+      active:'bg-green-100 text-green-800',
+      suspended:'bg-yellow-100 text-yellow-800',
+      archived:'bg-slate-200 text-slate-600'
+    }[s] || 'bg-slate-100'; },
+    canWrite() { return this.me && (this.me.role==='superadmin' || this.me.role==='tenant_admin'); },
+    barClass(pct) { return pct>=100 ? 'crit' : pct>=80 ? 'warn' : ''; },
+
+    async loadTenants() {
+      try { this.tenants = await api('api/tenants'); } catch(e){}
+    },
+    // Re-read one tenant from the list endpoint and merge it into the open
+    // detail view (keeps the current tab). Used after saving per-tenant settings.
+    async loadTenantDetail(id) {
+      try {
+        const list = await api('api/tenants');
+        this.tenants = list;
+        const t = list.find(x => x.id === id);
+        if (t && this.detail && this.detail.id === id) Object.assign(this.detail, t);
+      } catch(e) {}
+    },
+    openTenantForm(t) {
+      this.tenantForm = t ? Object.assign({}, t) : {
+        slug:'', name:'', plan_minutes_quota:0, plan_calls_max:0,
+        plan_extensions_max:0, concurrent_max:0,
+      };
+    },
+    async saveTenant() {
+      const t = this.tenantForm; this.tenantForm = null;
+      try {
+        if (t.id) {
+          await api('api/tenants/' + t.id, {method:'PUT', body: JSON.stringify(t)});
+        } else {
+          await api('api/tenants', {method:'POST', body: JSON.stringify(t)});
+        }
+        this.loadTenants();
+      } catch(e) { alert('Lỗi: ' + e.message); }
+    },
+    async openTenant(t) {
+      this.detail = Object.assign({ tab:'overview' }, t);
+      // Fetch domains for the ext form.
+      try {
+        const exts = await api('api/tenants/' + t.id + '/extensions');
+        this.detail.domains = [...new Set(exts.map(e => e.domain))];
+      } catch(e){}
+      this.view = 'tenant-detail';
+      this.tabChanged();
+    },
+    async tabChanged() {
+      const id = this.detail.id, tab = this.detail.tab;
+      if (tab==='extensions') {
+        this.extensions = await api('api/tenants/' + id + '/extensions');
+        this.dids = await api('api/tenants/' + id + '/dids');
+      }
+      if (tab==='dids') { this.dids = await api('api/tenants/' + id + '/dids'); }
+      if (tab==='trunks') {
+        this.trunks = await api('api/tenants/' + id + '/trunks');
+        this.loadTrunkStatus();
+        clearInterval(this.trunkStatusTimer);
+        this.trunkStatusTimer = setInterval(() => this.loadTrunkStatus(), 15000);
+      } else { clearInterval(this.trunkStatusTimer); this.trunkStatusTimer = null; }
+      if (tab==='media') { this.media = await api('api/tenants/' + id + '/media'); }
+      if (tab==='recordings') { this.loadRecordings(); }
+      if (tab==='dialplan') {
+        this.tpls = await api('api/tenants/' + id + '/dialplan');
+        this.dids = await api('api/tenants/' + id + '/dids');
+      }
+      if (tab==='limits') { await this.loadLimits(); }
+      if (tab==='cdr') { this.cdr = await api('api/tenants/' + id + '/cdr'); }
+      if (tab==='webhook') {
+        this.webhook = await api('api/tenants/' + id + '/webhook');
+        this.webhookLog = await api('api/tenants/' + id + '/webhook/log');
+      }
+    },
+    async setTenantStatus(status) {
+      try { await api('api/tenants/' + this.detail.id, {method:'PUT', body: JSON.stringify(Object.assign({}, this.detail, {status}))}); this.detail.status = status; }
+      catch(e){ alert(e.message); }
+    },
+    async archiveTenant() {
+      if (!confirm('Archive tenant này?')) return;
+      try { await api('api/tenants/' + this.detail.id, {method:'DELETE'}); this.view='tenants'; this.loadTenants(); }
+      catch(e){ alert(e.message); }
+    },
+    openExtForm(e) {
+      this.extForm = e ? Object.assign({}, e) : {
+        ext:'', domain_name: (this.detail.domains || [''])[0], caller_id_name:'',
+        description:'', outbound_did_id: null, enabled: true,
+      };
+    },
+    async saveExt() {
+      const e = this.extForm; this.extForm = null;
+      try {
+        if (e.id) {
+          await api('api/tenants/' + this.detail.id + '/extensions/' + e.id,
+                   {method:'PUT', body: JSON.stringify(e)});
+        } else {
+          const r = await api('api/tenants/' + this.detail.id + '/extensions',
+                             {method:'POST', body: JSON.stringify(e)});
+          if (r.password) alert('Ext ' + r.ext + ' tạo xong.\nSIP password (ghi lại NGAY, chỉ hiện 1 lần):\n' + r.password);
+        }
+        this.tabChanged();
+      } catch(err) { alert(err.message); }
+    },
+    async resetExtPassword(e) {
+      if (!confirm('Reset mật khẩu SIP cho ' + e.ext + '?')) return;
+      try {
+        const r = await api('api/tenants/' + this.detail.id + '/extensions/' + e.id + '/password', {method:'POST'});
+        alert('Mật khẩu mới cho ' + e.ext + ':\n' + r.password + '\n\n' + (r.note || ''));
+      } catch(err) { alert(err.message); }
+    },
+    async deleteExtension(e) {
+      if (!confirm('Xoá extension ' + e.ext + '?')) return;
+      try { await api('api/tenants/' + this.detail.id + '/extensions/' + e.id, {method:'DELETE'}); this.tabChanged(); }
+      catch(err){ alert(err.message); }
+    },
+    async assignDID(d) {
+      const ext = prompt('Gán ' + d.number + ' tới ext hoặc trigger của mẫu dialplan nào? (ví dụ 1099 hoặc vcc_main)');
+      if (!ext) return;
+      try {
+        await api('api/tenants/' + this.detail.id + '/dids/' + d.id + '/assign',
+                 {method:'POST', body: JSON.stringify({to_ext: ext})});
+        alert('Đã lưu — hệ thống sẽ tự áp dụng trong khoảng 1 phút (khi không có cuộc gọi đang diễn ra).');
+      } catch(e){ alert(e.message); }
+    },
+    openDIDForm() {
+      const number = prompt('Nhập DID (số điện thoại):');
+      if (!number) return;
+      api('api/tenants/' + this.detail.id + '/dids', {
+        method:'POST', body: JSON.stringify({number, direction:'both', description:''}),
+      }).then(() => this.tabChanged()).catch(e => alert(e.message));
+    },
+
+    async saveWebhook() {
+      try { await api('api/tenants/' + this.detail.id + '/webhook',
+        {method:'PUT', body: JSON.stringify(this.webhook)}); alert('Saved'); }
+      catch(e){ alert(e.message); }
+    },
+    async testWebhook() {
+      try { await api('api/tenants/' + this.detail.id + '/webhook/test', {method:'POST'}); alert('Queued'); }
+      catch(e){ alert(e.message); }
+    },
+
+    exportCDR() {
+      const rows = this.cdr.length ? this.cdr : [];
+      const header = ['uuid','start','answer','direction','duration','billsec','caller','destination','hangup'];
+      const lines = [header.join(',')];
+      rows.forEach(c => lines.push([c.uuid, c.start, c.answer, c.direction, c.duration, c.billsec,
+        c.caller_num||'', c.destination||'', c.hangup].join(',')));
+      const blob = new Blob([lines.join('\n')], {type:'text/csv'});
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+      a.download = 'cdr.csv'; a.click();
+    },
+
+    // ----- DASHBOARD -----
+    async loadDash() {
+      let url;
+      if (this.dash.tenantID) url = 'api/tenants/' + this.dash.tenantID + '/dashboard?days=' + this.dash.range;
+      else if (this.me.role === 'superadmin') url = 'api/dashboard?days=' + this.dash.range;
+      else return;
+      try {
+        this.dash.data = await api(url);
+        this.$nextTick(() => this.renderCharts());
+      } catch(e){}
+    },
+    renderCharts() {
+      if (!this.dash.data) return;
+      const d = this.dash.data;
+      this.destroyCharts();
+      const byday = document.getElementById('chart-byday');
+      if (byday) {
+        window.__charts.byday = new Chart(byday, { type:'bar', data: {
+          labels: (d.by_day||[]).map(x=>x.day),
+          datasets: [
+            {label:'Cuộc gọi', data: (d.by_day||[]).map(x=>x.calls), backgroundColor:'#0ea5e9'},
+            {label:'Trả lời',  data: (d.by_day||[]).map(x=>x.answered), backgroundColor:'#22c55e'},
+          ]
+        }, options:{maintainAspectRatio:false}});
+      }
+      const byhour = document.getElementById('chart-byhour');
+      if (byhour) {
+        window.__charts.byhour = new Chart(byhour, { type:'line', data: {
+          labels: Array.from({length:24}, (_,i)=>String(i).padStart(2,'0')),
+          datasets: [{ label:'Cuộc', fill:true, tension:.2,
+            data: Array.from({length:24}, (_,i)=> ((d.by_hour||[]).find(x=>x.hour===i)||{}).calls || 0 ),
+            backgroundColor:'rgba(14,165,233,.2)', borderColor:'#0ea5e9'}]
+        }, options:{maintainAspectRatio:false, plugins:{legend:{display:false}}}});
+      }
+      const bh = document.getElementById('chart-byhangup');
+      if (bh) {
+        window.__charts.bh = new Chart(bh, { type:'doughnut', data: {
+          labels: (d.by_hangup||[]).map(x=>x.cause),
+          datasets: [{ data:(d.by_hangup||[]).map(x=>x.calls),
+            backgroundColor:['#0ea5e9','#22c55e','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#84cc16','#f97316','#64748b','#6366f1'] }]
+        }, options:{maintainAspectRatio:false}});
+      }
+    },
+    destroyCharts() { Object.values(window.__charts).forEach(c=>c&&c.destroy&&c.destroy()); window.__charts = {}; },
+
+    // ----- ADMIN USERS -----
+    openUserForm() {
+      this.userForm = {username:'', password:'', display_name:'',
+        role: this.me.role==='superadmin' ? 'tenant_admin' : 'supervisor',
+        tenant_id: this.me.tenant_id || null};
+      this.loadAdminUsers();
+    },
+    async loadAdminUsers() {
+      try { this.adminUsers = await api('api/admin-users'); } catch(e){}
+    },
+    async saveUser() {
+      const u = this.userForm; this.userForm = null;
+      try {
+        await api('api/admin-users', {method:'POST', body: JSON.stringify(u)});
+        this.loadAdminUsers();
+      } catch(e){ alert(e.message); }
+    },
+    async resetUserPassword(u) {
+      const p = prompt('Mật khẩu mới cho ' + u.username + ' (≥8 ký tự):');
+      if (!p) return;
+      try { await api('api/admin-users/' + u.id + '/password',
+        {method:'POST', body: JSON.stringify({new_password:p})});
+        alert('OK. Người này sẽ phải đổi mật khẩu lần đăng nhập tiếp theo.');
+      } catch(e){ alert(e.message); }
+    },
+    async toggleUser(u) {
+      try { await api('api/admin-users/' + u.id + '/enabled',
+        {method:'PUT', body: JSON.stringify({enabled: !u.enabled})});
+        this.loadAdminUsers();
+      } catch(e){ alert(e.message); }
+    },
+    async deleteUser(u) {
+      if (!confirm('Xoá ' + u.username + '?')) return;
+      try { await api('api/admin-users/' + u.id, {method:'DELETE'}); this.loadAdminUsers(); }
+      catch(e){ alert(e.message); }
+    },
+
+    // ----- AUDIT -----
+    async loadAudit() { try { this.audit = await api('api/audit?limit=200'); } catch(e){} },
+
+    // ----- OWN PASSWORD -----
+    async changeOwnPassword() {
+      this.pwd.msg = '';
+      if (this.pwd.new1 !== this.pwd.new2) { this.pwd.msg = 'Mật khẩu mới không khớp'; return; }
+      if (this.pwd.new1.length < 8) { this.pwd.msg = 'Cần ≥8 ký tự'; return; }
+      try {
+        await api('api/me/password', {method:'POST', body: JSON.stringify({old_password: this.pwd.old, new_password: this.pwd.new1})});
+        this.pwd = {old:'', new1:'', new2:'', msg:'Đổi xong. Mọi phiên khác đã bị đăng xuất.'};
+      } catch(e){ this.pwd.msg = e.message; }
+    },
+
+    // triggers when view changes
+    $watch: null,
+  };
+}
+
+
+// ---------- Portal SPA ----------
+function portalApp() {
+  return {
+    me: null, view: 'history',
+    loginForm: {user:'', password:''}, loginErr: '',
+    cdr: [], histDays: 7,
+    directory: [], myDIDs: [], recordings: [],
+    vpnCode: null, vpnCodeErr: '',
+    async generatePortalVPN() {
+      this.vpnCodeErr = '';
+      this.vpnCode = null;
+      try {
+        this.vpnCode = await api('api/portal/vpn/code', {method:'POST'});
+      } catch(e) { this.vpnCodeErr = 'Không tạo được code: ' + e.message; }
+    },
+    qrPortalURL(payload) {
+      try {
+        const q = qrcode(0, 'M');
+        q.addData(JSON.stringify(payload));
+        q.make();
+        return q.createDataURL(5, 4);
+      } catch(e) { return ''; }
+    },
+    state: { dnd:false, cfwd_mode:'none', cfwd_number:'', preferred_outbound_did: null },
+    stateMsg: '',
+    pwd: { old:'', new1:'', new2:'', msg:'' },
+
+    async init() {
+      try {
+        this.me = await api('api/portal/me');
+        this.loadCDR(); this.loadDir(); this.loadDIDs();
+        this.state = {
+          dnd: this.me.dnd, cfwd_mode: this.me.cfwd_mode,
+          cfwd_number: this.me.cfwd_number || '',
+          preferred_outbound_did: this.me.preferred_outbound_did,
+        };
+        if (this.me.must_change_password) this.view = 'password';
+      } catch(e){}
+    },
+    async login() {
+      this.loginErr = '';
+      let user = this.loginForm.user, domain = '';
+      if (user.includes('@')) { const p = user.split('@'); user = p[0]; domain = p[1]; }
+      try {
+        await api('api/portal/login', {method:'POST', body: JSON.stringify({ext:user, domain, password: this.loginForm.password})});
+        this.init();
+      } catch(e){ this.loginErr = e.message; }
+    },
+    async logout() { try { await api('api/portal/logout', {method:'POST'}); } catch(e){} this.me=null; },
+    async loadCDR() { try { this.cdr = await api('api/portal/cdr?days=' + this.histDays); } catch(e){} },
+    async loadDir() { try { this.directory = await api('api/portal/directory'); } catch(e){} },
+    async loadDIDs() { try { this.myDIDs = await api('api/portal/dids'); } catch(e){} },
+    async loadRecordings() {
+      try {
+        const d = await api('api/portal/recordings');
+        this.recordings = (d && d.recordings) || [];
+      } catch(e){ this.recordings = []; }
+    },
+    async saveState() {
+      this.stateMsg = '';
+      try { await api('api/portal/state', {method:'PUT', body: JSON.stringify(this.state)});
+        this.stateMsg = 'Đã lưu.'; }
+      catch(e){ this.stateMsg = e.message; }
+    },
+    async changePassword() {
+      this.pwd.msg = '';
+      if (this.pwd.new1 !== this.pwd.new2) { this.pwd.msg = 'Không khớp'; return; }
+      if (this.pwd.new1.length < 8) { this.pwd.msg = 'Cần ≥8 ký tự'; return; }
+      try {
+        const r = await api('api/portal/password',
+          {method:'POST', body: JSON.stringify({old_password: this.pwd.old, new_password: this.pwd.new1})});
+        this.pwd = {old:'', new1:'', new2:'', msg: r.warning || 'Đổi xong'};
+        this.me.must_change_password = false;
+      } catch(e){ this.pwd.msg = e.message; }
+    },
+  };
+}
+
+</script>
+</body>
+</html>
