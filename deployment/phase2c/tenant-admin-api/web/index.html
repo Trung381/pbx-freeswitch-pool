@@ -148,14 +148,14 @@
 
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                   <div class="bg-white rounded shadow p-4"><div class="text-sm font-medium mb-2">Theo ngày</div>
-                    <canvas id="chart-byday" height="160"></canvas></div>
+                    <div style="position:relative;height:200px"><canvas id="chart-byday"></canvas></div></div>
                   <div class="bg-white rounded shadow p-4"><div class="text-sm font-medium mb-2">Theo giờ (cao điểm)</div>
-                    <canvas id="chart-byhour" height="160"></canvas></div>
+                    <div style="position:relative;height:200px"><canvas id="chart-byhour"></canvas></div></div>
                 </div>
 
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                   <div class="bg-white rounded shadow p-4"><div class="text-sm font-medium mb-2">Lý do kết thúc</div>
-                    <canvas id="chart-byhangup" height="200"></canvas></div>
+                    <div style="position:relative;height:240px"><canvas id="chart-byhangup"></canvas></div></div>
                   <div class="bg-white rounded shadow p-4">
                     <div class="text-sm font-medium mb-2">Top ext (số cuộc / phút)</div>
                     <table class="w-full text-xs">
@@ -1427,7 +1427,7 @@
   </div>
 </template>
 
-<script>
+<script>window.__charts = {};
 // ----------------------------------------------------------------------
 // Helpers shared by both apps.
 // ----------------------------------------------------------------------
@@ -2017,7 +2017,7 @@ function adminApp() {
       this.destroyCharts();
       const byday = document.getElementById('chart-byday');
       if (byday) {
-        this.chartCache.byday = new Chart(byday, { type:'bar', data: {
+        window.__charts.byday = new Chart(byday, { type:'bar', data: {
           labels: (d.by_day||[]).map(x=>x.day),
           datasets: [
             {label:'Cuộc gọi', data: (d.by_day||[]).map(x=>x.calls), backgroundColor:'#0ea5e9'},
@@ -2027,7 +2027,7 @@ function adminApp() {
       }
       const byhour = document.getElementById('chart-byhour');
       if (byhour) {
-        this.chartCache.byhour = new Chart(byhour, { type:'line', data: {
+        window.__charts.byhour = new Chart(byhour, { type:'line', data: {
           labels: Array.from({length:24}, (_,i)=>String(i).padStart(2,'0')),
           datasets: [{ label:'Cuộc', fill:true, tension:.2,
             data: Array.from({length:24}, (_,i)=> ((d.by_hour||[]).find(x=>x.hour===i)||{}).calls || 0 ),
@@ -2036,14 +2036,14 @@ function adminApp() {
       }
       const bh = document.getElementById('chart-byhangup');
       if (bh) {
-        this.chartCache.bh = new Chart(bh, { type:'doughnut', data: {
+        window.__charts.bh = new Chart(bh, { type:'doughnut', data: {
           labels: (d.by_hangup||[]).map(x=>x.cause),
           datasets: [{ data:(d.by_hangup||[]).map(x=>x.calls),
             backgroundColor:['#0ea5e9','#22c55e','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#84cc16','#f97316','#64748b','#6366f1'] }]
         }, options:{maintainAspectRatio:false}});
       }
     },
-    destroyCharts() { Object.values(this.chartCache).forEach(c=>c&&c.destroy&&c.destroy()); this.chartCache = {}; },
+    destroyCharts() { Object.values(window.__charts).forEach(c=>c&&c.destroy&&c.destroy()); window.__charts = {}; },
 
     // ----- ADMIN USERS -----
     openUserForm() {

@@ -4,7 +4,7 @@
 # rtpengine 10000-10999/udp, FS rtp 16384-16399/udp, TURN 3478/5349, 49160-49200/udp.
 # Everything else from the internet is dropped (incl. custompbx 8080-8082, which nginx proxies via loopback).
 set -e
-PROVIDERS=("125.212.225.105" "103.69.97.113")
+PROVIDERS=("125.212.225.105" "103.69.97.113" "49.213.78.90" "49.213.78.91" "49.213.78.92")  # 49.213.78.90-92: Zalo Cloud Connect
 EXT_IF=eth0
 SSH_PORT=24700
 
